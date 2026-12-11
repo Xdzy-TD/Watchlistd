@@ -93,10 +93,13 @@ export function mountRecommendationsView(root, navigate) {
           }, [
             createFilmPosterElement(movie, 'card'),
             el('h2', { className: 'film-card-title', text: movie.title }),
-            el('p', { className: 'film-card-sub' }, [
-              el('span', { text: movie.director }),
-              el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }),
-              el('span', { text: String(movie.release_year) }),
+            el('p', { className: 'film-card-sub film-card-sub--stacked' }, [
+              el('span', { className: 'film-card-director', text: movie.director }),
+              el('span', { className: 'film-card-meta-row' }, [
+                el('span', { className: 'mono nowrap', text: String(movie.release_year) }),
+                movie.vote_avg ? el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }) : null,
+                movie.vote_avg ? el('span', { className: 'score-inline mono nowrap', text: `★ ${Number(movie.vote_avg).toFixed(1)}` }) : null,
+              ]),
             ]),
             el('div', { className: 'rec-reason', text: humanizeNote(item, isPersonalised) }),
           ]),

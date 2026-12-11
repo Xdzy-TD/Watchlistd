@@ -1,45 +1,106 @@
 /**
- * Minimalist Film Catalogue View — Interactive Movie Quote Stage,
- * Quiet Filter Bar with 121-Director Combobox & Clean Poster Grid
+ * Film Discovery & Catalogue View — Official Theatrical Posters,
+ * Trending Now & New Releases Rails, Popular Reviews & Full Catalogue
  */
 import { api } from '../api.js';
-import { clear, el, showToast } from '../dom.js';
+import { clear, el, formatRuntime, showToast } from '../dom.js';
 import { DECADE_OPTIONS, filterDirectors, groupDirectorsAlphabetically } from '../filters.js';
 import { createFilmPosterElement } from '../posters.js';
 import { getNextQuoteIndex, MOVIE_QUOTES } from '../quotes.js';
 import { getEffectiveRating, state } from '../state.js';
+import { buildReviewCard } from './reviews.js';
 
 export function mountCatalogueView(root, navigate) {
   clear(root);
 
   let currentData = null;
+  let discoverData = null;
   let searchTimer = null;
   let directorQuery = state.filters.director || '';
   let comboboxOpen = false;
   let quoteIndex = 0;
   let guessMode = false;
+  const quotedFilmCache = new Map();
 
-  // --- Minimalist Interactive Movie Quote Stage ---
+  // --- Interactive Movie Quote Hero with Official Theatrical Poster Stage ---
   const quoteStage = el('div', { className: 'quote-stage' });
+  const heroPosterStage = el('div', { className: 'hero-poster-stage' });
 
-  async function openQuotedFilm(item) {
+  async function resolveQuotedMovie(item) {
+    const key = item.film.toLowerCase();
+    if (quotedFilmCache.has(key)) return quotedFilmCache.get(key);
     try {
       const res = await api.listMovies({ q: item.film, page: 1 });
       const exact = (res.movies || []).find(
-        (m) => m.title.toLowerCase() === item.film.toLowerCase()
-      ) || (res.movies || [])[0];
-      if (exact) {
-        navigate(`#/film/${exact.id}`);
-        return;
-      }
+        (m) => m.title.toLowerCase() === key
+      ) || (res.movies || [])[0] || null;
+      quotedFilmCache.set(key, exact);
+      return exact;
     } catch {
-      // fall through to filter search
+      return null;
+    }
+  }
+
+  async function openQuotedFilm(item) {
+    const exact = await resolveQuotedMovie(item);
+    if (exact) {
+      navigate(`#/film/${exact.id}`);
+      return;
     }
     state.filters.q = item.film;
     state.filters.page = 1;
     searchInput.value = item.film;
     loadCatalogue();
     resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function renderHeroPoster(item) {
+    clear(heroPosterStage);
+    if (guessMode) {
+      heroPosterStage.appendChild(
+        el('div', { className: 'hero-mystery-poster' }, [
+          el('span', { className: 'hero-mystery-year mono', text: String(item.year) }),
+          el('span', { className: 'hero-mystery-mark', 'aria-hidden': 'true', text: '?' }),
+          el('span', { className: 'hero-mystery-label', text: 'Mystery Feature' }),
+        ])
+      );
+      return;
+    }
+
+    const activeIndex = quoteIndex;
+    const matched = await resolveQuotedMovie(item);
+    if (activeIndex !== quoteIndex || guessMode) return;
+
+    clear(heroPosterStage);
+    const filmForPoster = matched || {
+      id: 0,
+      title: item.film,
+      director: item.director,
+      release_year: item.year,
+    };
+
+    const btn = el('button', {
+      type: 'button',
+      className: 'hero-poster-trigger',
+      'aria-label': `Open ${item.film} (${item.year})`,
+      onClick: () => openQuotedFilm(item),
+    }, [
+      createFilmPosterElement(filmForPoster, 'detail'),
+      el('div', { className: 'hero-poster-caption' }, [
+        el('span', { className: 'hero-poster-title', text: item.film }),
+        el('span', { className: 'hero-poster-meta' }, [
+          el('span', { className: 'mono', text: String(item.year) }),
+          matched && matched.vote_avg
+            ? el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' })
+            : null,
+          matched && matched.vote_avg
+            ? el('span', { className: 'score-inline mono', text: `★ ${Number(matched.vote_avg).toFixed(1)}` })
+            : null,
+        ]),
+      ]),
+    ]);
+
+    heroPosterStage.appendChild(btn);
   }
 
   function renderQuoteStage() {
@@ -110,28 +171,208 @@ export function mountCatalogueView(root, navigate) {
       attribution,
       controls
     );
+
+    renderHeroPoster(item);
   }
 
   const hero = el('section', { className: 'quote-hero', 'aria-labelledby': 'hero-quote' }, [
     el('div', { className: 'container' }, [
       el('div', { className: 'quote-hero-card' }, [
-        el('div', { className: 'quote-hero-grid' }, [
+        el('div', { className: 'quote-hero-grid quote-hero-grid--poster' }, [
           quoteStage,
-          el('figure', { className: 'hero-figure' }, [
-            el('img', {
-              src: '/assets/images/clay_hero_projector_1797017343983.jpg',
-              alt: 'Sculpted matte clay 35mm cinema projector in warm studio light',
-              referrerpolicy: 'no-referrer',
-            }),
-          ]),
+          heroPosterStage,
         ]),
       ]),
     ]),
   ]);
 
-  renderQuoteStage();
+  // --- Discovery Sections: Trending Now, New Releases & Popular Reviews ---
+  const discoverContainer = el('div', { className: 'discover-container' });
 
-  // --- Quiet Minimalist Filter Bar & 121-Director Searchable Combobox ---
+  function hasActiveFilters() {
+    return Boolean(
+      state.filters.q.trim() ||
+      state.filters.director ||
+      state.filters.genre ||
+      state.filters.decade
+    );
+  }
+
+  function buildPosterRailSection({ title, subtitle, movies, showRank = false, showRuntime = false, actionLabel = null, onAction = null }) {
+    const rail = el('div', { className: 'poster-rail', role: 'list' });
+
+    movies.forEach((movie, idx) => {
+      const scoreText = movie.vote_avg ? `★ ${Number(movie.vote_avg).toFixed(1)}` : '';
+      const subParts = [
+        el('span', { text: String(movie.release_year) }),
+      ];
+      if (showRuntime && movie.runtime_min) {
+        subParts.push(
+          el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }),
+          el('span', { text: formatRuntime(movie.runtime_min) })
+        );
+      } else if (movie.director) {
+        subParts.push(
+          el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }),
+          el('span', { className: 'rail-director', text: movie.director })
+        );
+      }
+
+      const card = el('article', { className: 'rail-card', role: 'listitem' }, [
+        el('button', {
+          type: 'button',
+          className: 'film-card-trigger',
+          'aria-label': `${movie.title} (${movie.release_year})`,
+          onClick: () => navigate(`#/film/${movie.id}`),
+        }, [
+          el('div', { className: 'rail-poster-wrap' }, [
+            createFilmPosterElement(movie, 'card'),
+          ]),
+          el('div', { className: 'rail-meta-top' }, [
+            showRank
+              ? el('span', { className: 'rail-rank mono', text: String(idx + 1).padStart(2, '0') })
+              : el('span', { className: 'rail-rank mono', text: String(movie.release_year) }),
+            scoreText
+              ? el('span', { className: 'score-inline mono', text: scoreText })
+              : null,
+          ]),
+          el('h3', { className: 'film-card-title rail-card-title', text: movie.title }),
+          el('p', { className: 'film-card-sub film-card-sub--rail' }, showRank ? subParts : [
+            movie.director
+              ? el('span', { className: 'rail-director', text: movie.director })
+              : null,
+            showRuntime && movie.runtime_min
+              ? el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' })
+              : null,
+            showRuntime && movie.runtime_min
+              ? el('span', { className: 'mono nowrap', text: formatRuntime(movie.runtime_min) })
+              : null,
+          ]),
+        ]),
+      ]);
+      rail.appendChild(card);
+    });
+
+    const scrollByStep = (dir) => {
+      const amount = Math.max(320, Math.round(rail.clientWidth * 0.78));
+      rail.scrollBy({ left: dir * amount, behavior: 'smooth' });
+    };
+
+    const navControls = el('div', { className: 'rail-nav-group' }, [
+      actionLabel && onAction
+        ? el('button', {
+            type: 'button',
+            className: 'text-link-btn',
+            text: actionLabel,
+            onClick: onAction,
+          })
+        : null,
+      el('button', {
+        type: 'button',
+        className: 'icon-btn icon-btn--square',
+        'aria-label': `Scroll ${title} left`,
+        text: '←',
+        onClick: () => scrollByStep(-1),
+      }),
+      el('button', {
+        type: 'button',
+        className: 'icon-btn icon-btn--square',
+        'aria-label': `Scroll ${title} right`,
+        text: '→',
+        onClick: () => scrollByStep(1),
+      }),
+    ]);
+
+    return el('section', { className: 'container discover-section' }, [
+      el('div', { className: 'discover-rail-head' }, [
+        el('div', {}, [
+          el('h2', { className: 'section-heading', text: title }),
+          subtitle ? el('p', { className: 'discover-subtitle', text: subtitle }) : null,
+        ]),
+        navControls,
+      ]),
+      rail,
+    ]);
+  }
+
+  function renderDiscoverSections() {
+    clear(discoverContainer);
+    if (!discoverData || hasActiveFilters()) {
+      discoverContainer.style.display = 'none';
+      return;
+    }
+    discoverContainer.style.display = '';
+
+    if (Array.isArray(discoverData.trending) && discoverData.trending.length > 0) {
+      discoverContainer.appendChild(
+        buildPosterRailSection({
+          title: 'Trending Now',
+          subtitle: 'Most talked-about films on watchlistd this week',
+          movies: discoverData.trending,
+          showRank: true,
+        })
+      );
+    }
+
+    if (Array.isArray(discoverData.newReleases) && discoverData.newReleases.length > 0) {
+      discoverContainer.appendChild(
+        buildPosterRailSection({
+          title: 'New Releases',
+          subtitle: 'Recent theatrical standouts from 2024–2025',
+          movies: discoverData.newReleases,
+          showRuntime: true,
+          actionLabel: 'Browse 2020s →',
+          onAction: () => {
+            state.filters.decade = '2020';
+            state.filters.sort = 'newest';
+            state.filters.page = 1;
+            decadeSelect.value = '2020';
+            sortSelect.value = 'newest';
+            loadCatalogue();
+            filterSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          },
+        })
+      );
+    }
+
+    if (Array.isArray(discoverData.recentReviews) && discoverData.recentReviews.length > 0) {
+      const reviewGrid = el('div', { className: 'reviews-grid reviews-grid--home' });
+      for (const review of discoverData.recentReviews.slice(0, 3)) {
+        reviewGrid.appendChild(buildReviewCard(review, navigate, { compact: true }));
+      }
+      discoverContainer.appendChild(
+        el('section', { className: 'container discover-section' }, [
+          el('div', { className: 'discover-rail-head' }, [
+            el('div', {}, [
+              el('h2', { className: 'section-heading', text: 'Popular Reviews' }),
+              el('p', {
+                className: 'discover-subtitle',
+                text: 'Recent notes and critiques from the community',
+              }),
+            ]),
+            el('button', {
+              type: 'button',
+              className: 'btn btn--outline btn--sm',
+              text: 'All reviews →',
+              onClick: () => navigate('#/reviews'),
+            }),
+          ]),
+          reviewGrid,
+        ])
+      );
+    }
+  }
+
+  async function loadDiscover() {
+    try {
+      discoverData = await api.getDiscover();
+      renderDiscoverSections();
+    } catch {
+      // Discovery sections are progressive; full catalogue still loads independently.
+    }
+  }
+
+  // --- Filter Bar & 121-Director Searchable Combobox ---
   const searchInput = el('input', {
     id: 'catalogue-search',
     type: 'search',
@@ -202,10 +443,10 @@ export function mountCatalogueView(root, navigate) {
     'aria-label': 'Sort films',
   });
   const sortOptions = [
-    ['popularity', 'Curated'],
+    ['popularity', 'Trending & Curated'],
     ['rating', 'Highest Rated'],
-    ['newest', 'Newest'],
-    ['oldest', 'Oldest'],
+    ['newest', 'Newest First'],
+    ['oldest', 'Oldest First'],
     ['title', 'Title (A–Z)'],
   ];
   for (const [val, label] of sortOptions) {
@@ -227,6 +468,9 @@ export function mountCatalogueView(root, navigate) {
 
   const filterSection = el('section', { className: 'filter-bar', 'aria-label': 'Catalogue filters' }, [
     el('div', { className: 'container' }, [
+      el('div', { className: 'discover-rail-head discover-rail-head--compact' }, [
+        el('h2', { className: 'section-heading', text: 'Full Archive Catalogue' }),
+      ]),
       el('div', { className: 'filter-clay-tray' }, [
         el('div', { className: 'filter-grid' }, [
           el('div', { className: 'field-group' }, [
@@ -254,7 +498,8 @@ export function mountCatalogueView(root, navigate) {
 
   const resultsSection = el('section', { className: 'container catalogue-section', 'aria-label': 'Films' });
 
-  root.append(hero, filterSection, resultsSection);
+  root.append(hero, discoverContainer, filterSection, resultsSection);
+  renderQuoteStage();
 
   // --- Director Combobox Behavior ---
   function renderDirectorMenu() {
@@ -403,12 +648,7 @@ export function mountCatalogueView(root, navigate) {
 
   function renderFilterMeta(total, page, totalPages) {
     clear(filterMetaRow);
-    const hasFilters = Boolean(
-      state.filters.q.trim() ||
-      state.filters.director ||
-      state.filters.genre ||
-      state.filters.decade
-    );
+    const active = hasActiveFilters();
     const summaryText = totalPages > 1
       ? `${total} ${total === 1 ? 'film' : 'films'} · Page ${page} of ${totalPages}`
       : `${total} ${total === 1 ? 'film' : 'films'}`;
@@ -417,7 +657,7 @@ export function mountCatalogueView(root, navigate) {
     if (state.filters.director) {
       right.appendChild(el('span', { text: state.filters.director }));
     }
-    if (hasFilters) {
+    if (active) {
       right.appendChild(
         el('button', {
           type: 'button',
@@ -478,6 +718,7 @@ export function mountCatalogueView(root, navigate) {
     const grid = el('div', { className: 'film-grid' });
     for (const movie of data.movies) {
       const userRating = getEffectiveRating(movie.id, movie.user_rating);
+      const score = movie.vote_avg ? Number(movie.vote_avg).toFixed(1) : '';
 
       const cardTrigger = el('button', {
         type: 'button',
@@ -487,12 +728,15 @@ export function mountCatalogueView(root, navigate) {
       }, [
         createFilmPosterElement(movie, 'card'),
         el('h2', { className: 'film-card-title', text: movie.title }),
-        el('p', { className: 'film-card-sub' }, [
-          el('span', { text: movie.director }),
-          el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }),
-          el('span', { text: String(movie.release_year) }),
-          userRating ? el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }) : null,
-          userRating ? el('span', { className: 'film-card-user-rating', text: `★ ${userRating}` }) : null,
+        el('p', { className: 'film-card-sub film-card-sub--stacked' }, [
+          el('span', { className: 'film-card-director', text: movie.director }),
+          el('span', { className: 'film-card-meta-row' }, [
+            el('span', { className: 'mono nowrap', text: String(movie.release_year) }),
+            score ? el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }) : null,
+            score ? el('span', { className: 'score-inline mono nowrap', text: `★ ${score}` }) : null,
+            userRating ? el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }) : null,
+            userRating ? el('span', { className: 'film-card-user-rating mono nowrap', text: `You ${userRating}/5` }) : null,
+          ]),
         ]),
       ]);
 
@@ -509,7 +753,7 @@ export function mountCatalogueView(root, navigate) {
         onClick: () => {
           state.filters.page = Math.max(1, data.page - 1);
           loadCatalogue();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          filterSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
         },
       });
       const nextBtn = el('button', {
@@ -520,7 +764,7 @@ export function mountCatalogueView(root, navigate) {
         onClick: () => {
           state.filters.page = Math.min(data.totalPages, data.page + 1);
           loadCatalogue();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          filterSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
         },
       });
       resultsSection.appendChild(
@@ -534,6 +778,7 @@ export function mountCatalogueView(root, navigate) {
   }
 
   async function loadCatalogue() {
+    renderDiscoverSections();
     if (!currentData) renderSkeletons();
     try {
       const data = await api.listMovies(state.filters);
@@ -545,7 +790,7 @@ export function mountCatalogueView(root, navigate) {
       if (Array.isArray(data.directors) && data.directors.length > 0) {
         state.directors = data.directors;
       }
-      if (!state.filters.q && !state.filters.director && !state.filters.genre && !state.filters.decade) {
+      if (!hasActiveFilters()) {
         state.totalCatalogCount = data.total;
       }
       renderFilterMeta(data.total, data.page, data.totalPages);
@@ -563,6 +808,7 @@ export function mountCatalogueView(root, navigate) {
     }
   }
 
+  loadDiscover();
   loadCatalogue();
 
   return () => {

@@ -3,6 +3,7 @@ import { CATALOG_BATCH_1, type CompactFilmTuple } from './catalogBatch1';
 import { CATALOG_BATCH_2 } from './catalogBatch2';
 import { CATALOG_BATCH_3 } from './catalogBatch3';
 import { CATALOG_BATCH_4 } from './catalogBatch4';
+import { CATALOG_BATCH_5 } from './catalogBatch5';
 
 export const HERO_IMAGE_PATH =
   '/src/assets/images/hero_cinema_archive_1796751749998.jpg';
@@ -31,6 +32,7 @@ const ALL_RAW_TUPLES: CompactFilmTuple[] = [
   ...CATALOG_BATCH_2,
   ...CATALOG_BATCH_3,
   ...CATALOG_BATCH_4,
+  ...CATALOG_BATCH_5,
 ];
 
 export const CATALOG_MOVIES: Movie[] = ALL_RAW_TUPLES.map((tuple, index) => {

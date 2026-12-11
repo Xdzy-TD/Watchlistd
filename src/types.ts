@@ -63,10 +63,63 @@ export interface Movie {
   user_rating?: number | null;
 }
 
+export interface ReviewRecord {
+  id: number;
+  movie_id: number;
+  movie_title?: string;
+  movie_year?: number;
+  movie_director?: string;
+  user_id: number | null;
+  author_name: string;
+  rating: number;
+  headline: string;
+  body: string;
+  contains_spoilers: boolean;
+  likes_count: number;
+  liked_by_me?: boolean;
+  can_delete?: boolean;
+  ai_spoiler_prob?: number | null;
+  ai_flagged?: boolean;
+  ai_moderation_status?: 'approved' | 'flagged';
+  ai_critique_style?: string | null;
+  ai_depth_score?: number | null;
+  created_at: string;
+}
+
+export interface LiveFilmBrief {
+  movie_id: number;
+  brief_text: string;
+  sources: GroundingSource[];
+  updated_at: string;
+  cached: boolean;
+}
+
+export interface WatchFitEvaluation {
+  movie_id: number;
+  recommend_prob: number;
+  recommend_confidence: number;
+  watch_occasion: string;
+  watch_occasion_label: string;
+  watch_occasion_confidence: number;
+  taste_alignment_score: number;
+  taste_alignment_max: number;
+  taste_alignment_label: string;
+  taste_alignment_confidence: number;
+  rated_sample_count: number;
+}
+
+export interface DiscoverPayload {
+  trending: Movie[];
+  newReleases: Movie[];
+  topRated: Movie[];
+  recentReviews: ReviewRecord[];
+}
+
 export interface MovieDetail extends Movie {
   community_avg: number | null;
   community_count: number;
   related: Movie[];
+  reviews?: ReviewRecord[];
 }
 
 export interface UserRatingRecord {
@@ -175,6 +228,7 @@ export interface AdminOverviewResponse {
     genresCount: number;
     usersCount: number;
     ratingsCount: number;
+    reviewsCount?: number;
     chatMessagesCount: number;
     averageRating: number | null;
   };
@@ -194,6 +248,8 @@ export interface AdminMoviePayload {
   poster_path?: string | null;
   motif?: PosterMotif;
   vote_avg?: number;
+  popularity?: number;
   genreIds: number[];
 }
+
 

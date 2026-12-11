@@ -3,12 +3,15 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import firebaseAppletConfig from './firebase-applet-config.json';
 import {
+  approveReviewByAdminPg,
   bootstrapAdminUserPg,
   clearChatHistoryPg,
   clearFailedLoginsPg,
   consumePasswordResetPg,
   createMovieByAdminPg,
+  createMovieReviewPg,
   createPasswordResetPg,
   createPasswordUserPg,
   createSessionPg,
@@ -16,14 +19,18 @@ import {
   deleteMovieByAdminPg,
   deleteRatingByAdminPg,
   deleteRatingPg,
+  deleteReviewPg,
   deleteSessionByHashPg,
   deleteUserAccountPg,
   ensureEnvAdminUserPg,
   findAdminUserByEmailPg,
   findUserByEmailPg,
   getAdminOverviewPg,
+  getCachedFilmLiveBriefPg,
   getChatHistoryPg,
+  getDiscoverDataPg,
   getExportDataPg,
+  getMovieBasicForPoster,
   getMovieDetailPg,
   getRatingsCountForUser,
   getRecommendationsDataPg,
@@ -33,13 +40,21 @@ import {
   listAdminRatingsPg,
   listAdminUsersPg,
   listMoviesPg,
+  listReviewsPg,
   markEmailVerifiedPg,
   recordFailedLoginPg,
   saveChatExchangePg,
+  saveFilmLiveBriefPg,
+  toggleReviewLikePg,
   updateAdminPasswordPg,
   updateMovieByAdminPg,
   upsertRatingPg,
 } from './src/db/repository.ts';
+import {
+  clearCachedPosterFile,
+  getOfficialPosterBuffer,
+  lookupOfficialPosterUrl,
+} from './server/posters.ts';
 import {
   SESSION_TTL_MS,
   checkRatingRateLimit,
@@ -62,9 +77,14 @@ import {
 } from './src/utils/adminValidation.ts';
 import {
   GeminiServiceError,
+  generateLiveFilmBrief,
   runCinemaConciergeTurn,
   type ChatTurnInput,
 } from './server/gemini.ts';
+import {
+  evaluateReviewWithDecisions,
+  evaluateWatchFitWithDecisions,
+} from './server/decisions.ts';
 
 const PORT = Number(process.env['PORT']) || 3000;
 
@@ -93,6 +113,29 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
+  // CORS support so the separate Admin web app can connect from another origin or port
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET,POST,PUT,DELETE,OPTIONS'
+      );
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-CSRF-Token, X-Requested-With'
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader(
       'Content-Security-Policy',
@@ -101,8 +144,8 @@ async function startServer() {
         "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com data:",
-        "img-src 'self' data: blob: https://image.tmdb.org https://*.googleusercontent.com",
-        "connect-src 'self' ws: wss: https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://*.firebaseapp.com",
+        "img-src 'self' data: blob: https://image.tmdb.org https://m.media-amazon.com https://upload.wikimedia.org https://*.googleusercontent.com",
+        "connect-src 'self' https: http: ws: wss:",
         "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
         "object-src 'none'",
         "base-uri 'self'",
@@ -115,6 +158,10 @@ async function startServer() {
       'camera=(), microphone=(), geolocation=()'
     );
     res.setHeader(
+      'Cross-Origin-Opener-Policy',
+      'same-origin-allow-popups'
+    );
+    res.setHeader(
       'Strict-Transport-Security',
       'max-age=31536000; includeSubDomains'
     );
@@ -123,6 +170,17 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'watchlistd' });
+  });
+
+  app.get('/api/auth/firebase-config', (_req, res) => {
+    res.json({
+      apiKey: firebaseAppletConfig.apiKey || '',
+      authDomain: firebaseAppletConfig.authDomain || '',
+      projectId: firebaseAppletConfig.projectId || '',
+      appId: firebaseAppletConfig.appId || '',
+      messagingSenderId: firebaseAppletConfig.messagingSenderId || '',
+      storageBucket: firebaseAppletConfig.storageBucket || '',
+    });
   });
 
   app.get('/api/auth/me', async (req, res) => {
@@ -182,7 +240,11 @@ async function startServer() {
       }
 
       const passwordHash = hashPassword(password);
-      const user = await createPasswordUserPg(cleanEmail, cleanName, passwordHash);
+      const user = await createPasswordUserPg({
+        email: cleanEmail,
+        displayName: cleanName,
+        passwordHash,
+      });
 
       const rawToken = generateToken(32);
       const tokenHash = sha256(rawToken);
@@ -413,6 +475,399 @@ async function startServer() {
     }
   });
 
+  app.get('/api/poster/:id', async (req, res) => {
+    try {
+      const id = parsePositiveInt(req.params.id);
+      if (!id) {
+        res.status(400).end();
+        return;
+      }
+      const size = req.query.size === 'detail' ? 'detail' : 'card';
+      const result = await getOfficialPosterBuffer(id, size);
+      if (!result) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      res.send(result.buffer);
+    } catch {
+      res.status(404).end();
+    }
+  });
+
+  app.get('/api/discover', async (req, res) => {
+    try {
+      const auth = await resolveAuthContext(req);
+      const voterKey = auth
+        ? `user:${auth.user.id}`
+        : `ip:${sha256(getClientIp(req))}`;
+      const data = await getDiscoverDataPg(auth?.user.id ?? null, voterKey);
+      res.json(data);
+    } catch (error) {
+      sendServerError(res, 'Unable to load discovery feed.', error);
+    }
+  });
+
+  app.get('/api/reviews', async (req, res) => {
+    try {
+      const auth = await resolveAuthContext(req);
+      const sort =
+        typeof req.query.sort === 'string' ? req.query.sort : 'latest';
+      const limit = parsePositiveInt(req.query.limit) ?? 48;
+      const voterKey = auth
+        ? `user:${auth.user.id}`
+        : `ip:${sha256(getClientIp(req))}`;
+      const reviews = await listReviewsPg({
+        sort,
+        limit,
+        viewerUserId: auth?.user.id ?? null,
+        viewerIsAdmin: auth?.user.role === 'admin',
+        voterKey,
+      });
+      res.json({ reviews });
+    } catch (error) {
+      sendServerError(res, 'Unable to load reviews.', error);
+    }
+  });
+
+  app.get('/api/movies/:id/reviews', async (req, res) => {
+    try {
+      const movieId = parsePositiveInt(req.params.id);
+      if (!movieId) {
+        res.status(400).json({ error: 'Invalid film identifier.' });
+        return;
+      }
+      const auth = await resolveAuthContext(req);
+      const sort =
+        typeof req.query.sort === 'string' ? req.query.sort : 'popular';
+      const voterKey = auth
+        ? `user:${auth.user.id}`
+        : `ip:${sha256(getClientIp(req))}`;
+      const reviews = await listReviewsPg({
+        movieId,
+        sort,
+        limit: 60,
+        viewerUserId: auth?.user.id ?? null,
+        viewerIsAdmin: auth?.user.role === 'admin',
+        voterKey,
+      });
+      res.json({ reviews });
+    } catch (error) {
+      sendServerError(res, 'Unable to load film reviews.', error);
+    }
+  });
+
+  app.post('/api/movies/:id/reviews', async (req, res) => {
+    try {
+      const movieId = parsePositiveInt(req.params.id);
+      if (!movieId) {
+        res.status(400).json({ error: 'Invalid film identifier.' });
+        return;
+      }
+
+      const auth = await resolveAuthContext(req);
+      const rating = Number(req.body?.rating);
+      const headline =
+        typeof req.body?.headline === 'string'
+          ? req.body.headline.trim().slice(0, 140)
+          : '';
+      const body =
+        typeof req.body?.body === 'string'
+          ? req.body.body.trim().slice(0, 2500)
+          : '';
+      const containsSpoilers = Boolean(req.body?.contains_spoilers);
+      const guestName = sanitizeDisplayName(req.body?.author_name);
+      const authorName = auth ? auth.user.display_name : guestName || 'Guest Critic';
+
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        res
+          .status(400)
+          .json({ error: 'Please select a star rating from 1 to 5.' });
+        return;
+      }
+      if (headline.length < 3) {
+        res
+          .status(400)
+          .json({ error: 'Please add a short headline (at least 3 characters).' });
+        return;
+      }
+      if (body.length < 15) {
+        res
+          .status(400)
+          .json({ error: 'Please write at least 15 characters for your review.' });
+        return;
+      }
+
+      const basicFilm = await getMovieBasicForPoster(movieId);
+      if (!basicFilm) {
+        res.status(404).json({ error: 'Film not found.' });
+        return;
+      }
+
+      let aiSpoilerProb: number | null = null;
+      let aiFlagged = false;
+      let aiModerationStatus: 'approved' | 'flagged' = 'approved';
+      let aiCritiqueStyle: string | null = null;
+      let aiDepthScore: number | null = null;
+      let aiAutoSpoiler = false;
+      let aiEvaluated = false;
+
+      try {
+        const decision = await evaluateReviewWithDecisions({
+          movieTitle: basicFilm.title,
+          movieYear: basicFilm.release_year,
+          rating,
+          headline,
+          body,
+        });
+        aiSpoilerProb = decision.spoilerProb;
+        aiFlagged = decision.flagged;
+        aiModerationStatus = decision.moderationStatus;
+        aiCritiqueStyle = decision.critiqueStyle;
+        aiDepthScore = decision.depthScore;
+        aiAutoSpoiler = decision.autoSpoiler;
+        aiEvaluated = true;
+      } catch (err) {
+        if (err instanceof GeminiServiceError && (err.statusCode === 503 || err.statusCode === 429 || err.statusCode === 502)) {
+          console.warn('Decision 1 review scoring skipped:', err.message);
+        } else if (err instanceof GeminiServiceError && err.statusCode === 400) {
+          res.status(400).json({ error: err.message });
+          return;
+        } else {
+          console.warn('Decision 1 review evaluation unavailable:', err);
+        }
+      }
+
+      const finalContainsSpoilers = containsSpoilers || aiAutoSpoiler;
+
+      const created = await createMovieReviewPg({
+        movieId,
+        userId: auth?.user.id ?? null,
+        authorName,
+        rating,
+        headline,
+        body,
+        containsSpoilers: finalContainsSpoilers,
+        aiSpoilerProb,
+        aiFlagged,
+        aiModerationStatus,
+        aiCritiqueStyle,
+        aiDepthScore,
+      });
+
+      if (!created.found) {
+        res.status(404).json({ error: 'Film not found.' });
+        return;
+      }
+
+      res.status(201).json({
+        review: created.review,
+        ai_evaluated: aiEvaluated,
+        ai_auto_spoiler: aiAutoSpoiler && !containsSpoilers,
+      });
+    } catch (error) {
+      sendServerError(res, 'Unable to publish review.', error);
+    }
+  });
+
+  const LIVE_BRIEF_TTL_MS = 24 * 60 * 60 * 1000;
+
+  app.get('/api/movies/:id/live-brief', async (req, res) => {
+    try {
+      const movieId = parsePositiveInt(req.params.id);
+      if (!movieId) {
+        res.status(400).json({ error: 'Invalid film identifier.' });
+        return;
+      }
+
+      const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      if (!refresh) {
+        const cached = await getCachedFilmLiveBriefPg(movieId);
+        if (
+          cached &&
+          Date.now() - new Date(cached.updated_at).getTime() < LIVE_BRIEF_TTL_MS
+        ) {
+          res.json(cached);
+          return;
+        }
+      }
+
+      const movie = await getMovieDetailPg(movieId, null, null, false);
+      if (!movie) {
+        res.status(404).json({ error: 'Film not found.' });
+        return;
+      }
+
+      const grounded = await generateLiveFilmBrief({
+        title: movie.title,
+        director: movie.director,
+        releaseYear: movie.release_year,
+        country: movie.country,
+      });
+
+      const saved = await saveFilmLiveBriefPg(
+        movieId,
+        grounded.reply,
+        grounded.sources
+      );
+      res.json(saved);
+    } catch (error) {
+      if (error instanceof GeminiServiceError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      sendServerError(
+        res,
+        'Unable to fetch Live Film Brief.',
+        error
+      );
+    }
+  });
+
+  app.post('/api/movies/:id/watch-fit', async (req, res) => {
+    try {
+      const movieId = parsePositiveInt(req.params.id);
+      if (!movieId) {
+        res.status(400).json({ error: 'Invalid film identifier.' });
+        return;
+      }
+
+      const auth = await resolveAuthContext(req);
+      const movie = await getMovieDetailPg(
+        movieId,
+        auth?.user.id ?? null,
+        null,
+        false
+      );
+      if (!movie) {
+        res.status(404).json({ error: 'Film not found.' });
+        return;
+      }
+
+      let ratedHistory: Array<{
+        title: string;
+        director: string;
+        release_year: number;
+        rating: number;
+        genres: string[];
+      }> = [];
+
+      if (auth) {
+        const userRatings = await getUserRatingsPg(auth.user.id);
+        ratedHistory = userRatings
+          .filter((item) => item.movie_id !== movieId && item.movie)
+          .slice(0, 20)
+          .map((item) => ({
+            title: item.movie.title,
+            director: item.movie.director,
+            release_year: item.movie.release_year,
+            rating: item.rating,
+            genres: (item.movie.genres || []).map((g) => g.name),
+          }));
+      } else if (Array.isArray(req.body?.guestRatings)) {
+        ratedHistory = req.body.guestRatings
+          .slice(0, 20)
+          .filter(
+            (g: unknown): g is Record<string, unknown> =>
+              Boolean(g) &&
+              typeof g === 'object' &&
+              typeof (g as Record<string, unknown>).title === 'string' &&
+              typeof (g as Record<string, unknown>).rating === 'number'
+          )
+          .map((g: Record<string, unknown>) => ({
+            title: String(g.title).slice(0, 120),
+            director:
+              typeof g.director === 'string' ? g.director.slice(0, 100) : '',
+            release_year:
+              typeof g.release_year === 'number' ? g.release_year : 0,
+            rating: Math.max(1, Math.min(5, Math.round(Number(g.rating)))),
+            genres: Array.isArray(g.genres)
+              ? g.genres
+                  .filter((x): x is string => typeof x === 'string')
+                  .slice(0, 5)
+              : [],
+          }));
+      }
+
+      const evaluation = await evaluateWatchFitWithDecisions({
+        movie: {
+          id: movie.id,
+          title: movie.title,
+          director: movie.director,
+          release_year: movie.release_year,
+          runtime_min: movie.runtime_min,
+          country: movie.country,
+          vote_avg: movie.vote_avg,
+          overview: movie.overview,
+          genres: (movie.genres || []).map((g) => g.name),
+        },
+        ratedHistory,
+      });
+
+      res.json(evaluation);
+    } catch (error) {
+      if (error instanceof GeminiServiceError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      sendServerError(res, 'Unable to calculate Watch-Fit score.', error);
+    }
+  });
+
+  app.post('/api/reviews/:id/like', async (req, res) => {
+    try {
+      const reviewId = parsePositiveInt(req.params.id);
+      if (!reviewId) {
+        res.status(400).json({ error: 'Invalid review identifier.' });
+        return;
+      }
+      const auth = await resolveAuthContext(req);
+      const voterKey = auth
+        ? `user:${auth.user.id}`
+        : `ip:${sha256(getClientIp(req))}`;
+      const result = await toggleReviewLikePg(reviewId, voterKey);
+      if (!result.found) {
+        res.status(404).json({ error: 'Review not found.' });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      sendServerError(res, 'Unable to update review like.', error);
+    }
+  });
+
+  app.delete('/api/reviews/:id', async (req, res) => {
+    try {
+      const reviewId = parsePositiveInt(req.params.id);
+      if (!reviewId) {
+        res.status(400).json({ error: 'Invalid review identifier.' });
+        return;
+      }
+      const auth = await resolveAuthContext(req);
+      if (!auth) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (!verifyCsrfForAuth(req, auth)) {
+        res.status(403).json({ error: 'Invalid security token.' });
+        return;
+      }
+      const result = await deleteReviewPg(
+        reviewId,
+        auth.user.id,
+        auth.user.role === 'admin'
+      );
+      if (!result.deleted) {
+        res.status(403).json({ error: result.reason ?? 'Unable to delete review.' });
+        return;
+      }
+      res.json({ ok: true, id: reviewId });
+    } catch (error) {
+      sendServerError(res, 'Unable to delete review.', error);
+    }
+  });
+
   async function handleGetMovie(req: Request, res: Response) {
     try {
       const id = parsePositiveInt(req.params.id ?? req.query.id);
@@ -422,7 +877,15 @@ async function startServer() {
       }
 
       const auth = await resolveAuthContext(req);
-      const movie = await getMovieDetailPg(id, auth?.user.id ?? null);
+      const voterKey = auth
+        ? `user:${auth.user.id}`
+        : `ip:${sha256(getClientIp(req))}`;
+      const movie = await getMovieDetailPg(
+        id,
+        auth?.user.id ?? null,
+        voterKey,
+        auth?.user.role === 'admin'
+      );
       if (!movie) {
         res.status(404).json({ error: 'Film not found in the archive.' });
         return;
@@ -475,12 +938,15 @@ async function startServer() {
         res.status(404).json({ error: 'Film not found.' });
         return;
       }
+      const ratingsCount = await getRatingsCountForUser(auth.user.id);
 
       res.json({
         ok: true,
         movieId,
         rating,
-        ratingsCount: result.ratingsCount,
+        ratingsCount,
+        community_avg: result.community_avg ?? null,
+        community_count: result.community_count ?? 0,
       });
     } catch (error) {
       sendServerError(res, 'Unable to save rating.', error);
@@ -505,7 +971,8 @@ async function startServer() {
         return;
       }
 
-      const ratingsCount = await deleteRatingPg(auth.user.id, movieId);
+      await deleteRatingPg(auth.user.id, movieId);
+      const ratingsCount = await getRatingsCountForUser(auth.user.id);
       res.json({
         ok: true,
         movieId,
@@ -1047,6 +1514,92 @@ async function startServer() {
     }
   });
 
+  app.get('/api/admin/reviews', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, false);
+      if (!auth) return;
+      const rawFilter =
+        typeof req.query.filter === 'string' ? req.query.filter : 'all';
+      const moderationFilter =
+        rawFilter === 'flagged' || rawFilter === 'spoiler' ? rawFilter : 'all';
+      const reviews = await listReviewsPg({
+        sort: 'latest',
+        limit: 120,
+        moderationFilter,
+        viewerUserId: auth.user.id,
+        viewerIsAdmin: true,
+        voterKey: null,
+      });
+      res.json({ reviews });
+    } catch (error) {
+      sendServerError(res, 'Unable to load reviews for moderation.', error);
+    }
+  });
+
+  app.post('/api/admin/reviews/:id/approve', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+      const reviewId = parsePositiveInt(req.params.id);
+      if (!reviewId) {
+        res.status(400).json({ error: 'Invalid review identifier.' });
+        return;
+      }
+      const approved = await approveReviewByAdminPg(reviewId);
+      if (!approved) {
+        res.status(404).json({ error: 'Review not found.' });
+        return;
+      }
+      res.json({ ok: true, id: reviewId });
+    } catch (error) {
+      sendServerError(res, 'Unable to approve review.', error);
+    }
+  });
+
+  app.delete('/api/admin/reviews/:id', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+      const reviewId = parsePositiveInt(req.params.id);
+      if (!reviewId) {
+        res.status(400).json({ error: 'Invalid review identifier.' });
+        return;
+      }
+      const result = await deleteReviewPg(reviewId, auth.user.id, true);
+      if (!result.deleted) {
+        res.status(404).json({ error: result.reason ?? 'Review not found.' });
+        return;
+      }
+      res.json({ ok: true, id: reviewId });
+    } catch (error) {
+      sendServerError(res, 'Unable to remove review.', error);
+    }
+  });
+
+  app.post('/api/admin/poster-lookup', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+      const title =
+        typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const year = parsePositiveInt(req.body?.release_year) ?? 2024;
+      if (!title) {
+        res.status(400).json({ error: 'Enter a film title first.' });
+        return;
+      }
+      const posterUrl = await lookupOfficialPosterUrl(title, year);
+      if (!posterUrl) {
+        res
+          .status(404)
+          .json({ error: 'No official theatrical poster found for that title.' });
+        return;
+      }
+      res.json({ posterUrl });
+    } catch (error) {
+      sendServerError(res, 'Poster lookup failed.', error);
+    }
+  });
+
   app.post('/api/admin/movies', async (req, res) => {
     try {
       const auth = await requireAdminAuth(req, res, true);
@@ -1056,7 +1609,12 @@ async function startServer() {
         res.status(400).json({ error: validated.error });
         return;
       }
-      const movie = await createMovieByAdminPg(validated.data);
+      const popularity =
+        req.body?.popularity !== undefined ? Number(req.body.popularity) : undefined;
+      const movie = await createMovieByAdminPg({
+        ...validated.data,
+        popularity: Number.isFinite(popularity) ? popularity : undefined,
+      });
       res.status(201).json({ movie });
     } catch (error) {
       sendServerError(res, 'Unable to add film accession.', error);
@@ -1077,11 +1635,17 @@ async function startServer() {
         res.status(400).json({ error: validated.error });
         return;
       }
-      const movie = await updateMovieByAdminPg(movieId, validated.data);
+      const popularity =
+        req.body?.popularity !== undefined ? Number(req.body.popularity) : undefined;
+      const movie = await updateMovieByAdminPg(movieId, {
+        ...validated.data,
+        popularity: Number.isFinite(popularity) ? popularity : undefined,
+      });
       if (!movie) {
         res.status(404).json({ error: 'Film accession not found.' });
         return;
       }
+      clearCachedPosterFile(movieId);
       res.json({ movie });
     } catch (error) {
       sendServerError(res, 'Unable to update film accession.', error);
@@ -1102,6 +1666,7 @@ async function startServer() {
         res.status(404).json({ error: 'Film accession not found.' });
         return;
       }
+      clearCachedPosterFile(movieId);
       res.json({ ok: true, id: movieId });
     } catch (error) {
       sendServerError(res, 'Unable to remove film accession.', error);
@@ -1114,9 +1679,21 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
   const publicDir = path.resolve(process.cwd(), 'public');
+  const adminAppDir = path.resolve(process.cwd(), 'admin-app');
   const rootIndexHtml = path.resolve(process.cwd(), 'index.html');
 
-  // Serve pure HTML5, CSS3, Vanilla JS modules, and archival imagery directly
+  // Mount the completely separate standalone Admin Web App at /admin
+  app.use('/admin', express.static(adminAppDir));
+  app.get(['/admin', '/admin/*'], (_req, res) => {
+    const adminIndex = path.join(adminAppDir, 'index.html');
+    if (fs.existsSync(adminIndex)) {
+      res.sendFile(adminIndex);
+    } else {
+      res.status(404).send('Standalone Admin web app not found.');
+    }
+  });
+
+  // Serve pure HTML5, CSS3, Vanilla JS modules, and archival imagery for watchlistd
   app.use('/src/assets/images', express.static(path.join(publicDir, 'assets', 'images')));
   app.use(express.static(publicDir, { index: false }));
   app.get('*', (_req, res) => {

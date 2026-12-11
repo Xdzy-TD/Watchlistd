@@ -23,15 +23,17 @@ const SYSTEM_INSTRUCTION = [
 ].join(' ');
 
 let sharedAiClient: GoogleGenAI | null = null;
+let sharedAiClientKey = '';
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env['GEMINI_API_KEY'];
-  if (!apiKey) {
-    throw new Error(
-      'The Gemini API key is not configured on the server. Please configure GEMINI_API_KEY in Settings > Secrets.'
+  const apiKey = (process.env['GEMINI_API_KEY'] ?? '').trim();
+  if (!apiKey || /^(MY_GEMINI_API_KEY|YOUR_GEMINI_API_KEY|CHANGE_ME|REPLACE_ME)$/i.test(apiKey)) {
+    throw new GeminiServiceError(
+      'The Cinema Concierge requires a Gemini API key. Please add or select GEMINI_API_KEY in Settings > Secrets.',
+      503
     );
   }
-  if (!sharedAiClient) {
+  if (!sharedAiClient || sharedAiClientKey !== apiKey) {
     sharedAiClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -40,6 +42,7 @@ function getAiClient(): GoogleGenAI {
         },
       },
     });
+    sharedAiClientKey = apiKey;
   }
   return sharedAiClient;
 }
@@ -111,9 +114,13 @@ function toFriendlyGeminiError(err: unknown): GeminiServiceError {
       429
     );
   }
-  if (/API key|GEMINI_API_KEY|API_KEY_INVALID|UNAUTHENTICATED/i.test(msg)) {
+  if (
+    status === 401 ||
+    status === 403 ||
+    /API key|GEMINI_API_KEY|API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg)
+  ) {
     return new GeminiServiceError(
-      'The Cinema Concierge service key is not configured or could not be authenticated on the server.',
+      'The Gemini API key is missing or invalid. Please check or select your GEMINI_API_KEY in Settings > Secrets.',
       503
     );
   }
@@ -202,4 +209,66 @@ export async function runCinemaConciergeTurn(params: {
 
   throw toFriendlyGeminiError(lastError);
 }
+
+export async function generateLiveFilmBrief(params: {
+  title: string;
+  director: string;
+  releaseYear: number;
+  country: string;
+}): Promise<CinemaChatResult> {
+  const ai = getAiClient();
+
+  const prompt = [
+    `Provide a concise, up-to-date cinema brief for the film "${params.title}" (${params.releaseYear}), directed by ${params.director} (${params.country}).`,
+    'Structure the response into three short plain-text paragraphs with clear labels (no markdown bullet spam or hashtags):',
+    '1. Where to Watch: Current major streaming, rental, or theatrical availability.',
+    '2. Awards & Recognition: Key festival premieres, Academy Awards, or major critical honors.',
+    '3. Critical Consensus & Context: How critics and audiences view the film today.',
+    'Keep the total response crisp (under 180 words) and strictly factual using live Google Search results.',
+  ].join('\n');
+
+  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+  let lastError: unknown = null;
+
+  for (let i = 0; i < modelsToTry.length; i += 1) {
+    const model = modelsToTry[i];
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'You are a concise, factual cinema researcher for Watchlistd. Always verify streaming availability, awards, and critical reception using Google Search grounding. Never invent streaming platforms or awards.',
+          tools: [{ googleSearch: {} }],
+        },
+      });
+
+      const reply = (response.text ?? '').trim();
+      if (!reply) {
+        throw new GeminiServiceError(
+          'Live Film Brief returned an empty response. Please try refreshing.',
+          502
+        );
+      }
+
+      const chunks =
+        response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+      const sources = extractGroundingSources(chunks);
+
+      return { reply, sources };
+    } catch (err) {
+      lastError = err;
+      if (i < modelsToTry.length - 1 && isQuotaOrUnavailableError(err)) {
+        continue;
+      }
+      if (err instanceof GeminiServiceError) {
+        throw err;
+      }
+      throw toFriendlyGeminiError(err);
+    }
+  }
+
+  throw toFriendlyGeminiError(lastError);
+}
+
 

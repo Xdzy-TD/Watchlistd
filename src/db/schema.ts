@@ -1,6 +1,7 @@
 import { relations } from 'drizzle-orm';
 import {
   bigint,
+  boolean,
   doublePrecision,
   index,
   integer,
@@ -88,6 +89,60 @@ export const ratings = pgTable(
   ]
 );
 
+export const reviews = pgTable(
+  'reviews',
+  {
+    id: serial('id').primaryKey(),
+    movieId: integer('movie_id')
+      .notNull()
+      .references(() => movies.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    authorName: text('author_name').notNull(),
+    rating: integer('rating').notNull(),
+    headline: text('headline').notNull(),
+    body: text('body').notNull(),
+    containsSpoilers: boolean('contains_spoilers').notNull().default(false),
+    likesCount: integer('likes_count').notNull().default(0),
+    aiSpoilerProb: doublePrecision('ai_spoiler_prob'),
+    aiFlagged: boolean('ai_flagged').notNull().default(false),
+    aiModerationStatus: text('ai_moderation_status')
+      .notNull()
+      .default('approved'),
+    aiCritiqueStyle: text('ai_critique_style'),
+    aiDepthScore: doublePrecision('ai_depth_score'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_reviews_movie_id').on(table.movieId),
+    index('idx_reviews_created_at').on(table.createdAt),
+    index('idx_reviews_moderation').on(table.aiModerationStatus),
+  ]
+);
+
+export const reviewLikes = pgTable(
+  'review_likes',
+  {
+    reviewId: integer('review_id')
+      .notNull()
+      .references(() => reviews.id, { onDelete: 'cascade' }),
+    voterKey: text('voter_key').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.reviewId, table.voterKey] })]
+);
+
+export const filmLiveBriefs = pgTable('film_live_briefs', {
+  movieId: integer('movie_id')
+    .primaryKey()
+    .references(() => movies.id, { onDelete: 'cascade' }),
+  briefText: text('brief_text').notNull(),
+  sourcesJson: text('sources_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const chatMessages = pgTable(
   'chat_messages',
   {
@@ -142,6 +197,7 @@ export const passwordResets = pgTable('password_resets', {
 
 export const usersRelations = relations(users, ({ many }) => ({
   ratings: many(ratings),
+  reviews: many(reviews),
   chatMessages: many(chatMessages),
 }));
 
@@ -152,6 +208,32 @@ export const ratingsRelations = relations(ratings, ({ one }) => ({
   }),
   movie: one(movies, {
     fields: [ratings.movieId],
+    references: [movies.id],
+  }),
+}));
+
+export const reviewsRelations = relations(reviews, ({ one, many }) => ({
+  user: one(users, {
+    fields: [reviews.userId],
+    references: [users.id],
+  }),
+  movie: one(movies, {
+    fields: [reviews.movieId],
+    references: [movies.id],
+  }),
+  likes: many(reviewLikes),
+}));
+
+export const reviewLikesRelations = relations(reviewLikes, ({ one }) => ({
+  review: one(reviews, {
+    fields: [reviewLikes.reviewId],
+    references: [reviews.id],
+  }),
+}));
+
+export const filmLiveBriefsRelations = relations(filmLiveBriefs, ({ one }) => ({
+  movie: one(movies, {
+    fields: [filmLiveBriefs.movieId],
     references: [movies.id],
   }),
 }));

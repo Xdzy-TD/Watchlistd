@@ -8,8 +8,7 @@ import {
   ilike,
   inArray,
   isNull,
-  lt,
-  ne,
+  lte,
   or,
   sql,
 } from 'drizzle-orm';
@@ -20,28 +19,35 @@ import type {
   AdminUserRecord,
   ChatMessageRecord,
   DirectorSummary,
+  DiscoverPayload,
   Genre,
   GroundingSource,
+  LiveFilmBrief,
   Movie,
   MovieDetail,
   PosterMotif,
+  ReviewRecord,
   UserAccount,
 } from '../types.ts';
 import type { ValidatedAdminMovie } from '../utils/adminValidation.ts';
 import { db } from './index.ts';
 import {
   chatMessages,
+  filmLiveBriefs,
   genres,
   loginAttempts,
   movieGenres,
   movies,
   passwordResets,
   ratings,
+  reviewLikes,
+  reviews,
   sessions,
   users,
 } from './schema.ts';
 
 let seedPromise: Promise<void> | null = null;
+let seededComplete = false;
 
 function wrapDbError(context: string, error: unknown): never {
   console.error(`${context}:`, error);
@@ -50,164 +56,307 @@ function wrapDbError(context: string, error: unknown): never {
   });
 }
 
-export async function ensureCatalogSeeded(): Promise<void> {
+const STARTER_REVIEWS: Array<{
+  title: string;
+  author_name: string;
+  rating: number;
+  headline: string;
+  body: string;
+  contains_spoilers?: boolean;
+  likes_count: number;
+  critique_style: string;
+  depth_score: number;
+  daysAgo: number;
+}> = [
+  {
+    title: 'Sinners',
+    author_name: 'Nadia Vance',
+    rating: 5,
+    headline: 'Blues electricity colliding with Southern Gothic terror',
+    body: 'Ryan Coogler stages the juke joint like a living cathedral of American music. That single-take musical sequence spanning generations gave me literal chills before the midnight horror even kicks in.',
+    likes_count: 84,
+    critique_style: 'craft_focused',
+    depth_score: 2.8,
+    daysAgo: 1,
+  },
+  {
+    title: 'One Battle After Another',
+    author_name: 'Marcus Bell',
+    rating: 5,
+    headline: 'A breathless paranoid odyssey cut with razor precision',
+    body: 'Paul Thomas Anderson balances manic political satire with genuine paternal tenderness. Shot on sweeping VistaVision frames that make every coastal highway feel electric.',
+    likes_count: 67,
+    critique_style: 'analytical',
+    depth_score: 2.7,
+    daysAgo: 2,
+  },
+  {
+    title: 'Anora',
+    author_name: 'Clara Lindqvist',
+    rating: 5,
+    headline: 'Screwball screw-tightening that breaks your heart in the snow',
+    body: 'Mikey Madison is a live wire from the opening needle drop to the devastatingly quiet final car ride. Sean Baker turns a frantic Brighton Beach farce into an unforgettable study of class and dignity.',
+    likes_count: 112,
+    critique_style: 'analytical',
+    depth_score: 2.9,
+    daysAgo: 3,
+  },
+  {
+    title: 'The Brutalist',
+    author_name: 'Devon Reyes',
+    rating: 5,
+    headline: 'Monumental filmmaking built on concrete and longing',
+    body: 'Rarely does a 215-minute film justify an intermission so completely. Daniel Blumberg’s brass score and Lol Crawley’s chiaroscuro photography feel carved directly into marble.',
+    likes_count: 59,
+    critique_style: 'craft_focused',
+    depth_score: 2.8,
+    daysAgo: 4,
+  },
+  {
+    title: 'Dune: Part Two',
+    author_name: 'Kenji Takahashi',
+    rating: 5,
+    headline: 'Operatic sci-fi scale that never loses its chilling warning',
+    body: 'The Giedi Prime infrared arena sequence alone earns its place in cinema history. Villeneuve turns a hero’s journey into a tragic meditation on fanaticism with thunderous sound design.',
+    likes_count: 143,
+    critique_style: 'analytical',
+    depth_score: 2.9,
+    daysAgo: 5,
+  },
+  {
+    title: 'Conclave',
+    author_name: 'Eleanor Marsh',
+    rating: 4,
+    headline: 'Gossip, whispers, and crimson robes at peak thriller craft',
+    body: 'Who knew papal balloting could play with the tension of a heist film? Ralph Fiennes carries every pause, sigh, and moral hesitation like a masterclass in understated acting.',
+    likes_count: 71,
+    critique_style: 'craft_focused',
+    depth_score: 2.5,
+    daysAgo: 6,
+  },
+  {
+    title: 'Challengers',
+    author_name: 'Theo Laurent',
+    rating: 5,
+    headline: 'Tennis scored like a sweaty, euphoric Berlin nightclub',
+    body: 'Trent Reznor and Atticus Ross turn every volley into an adrenaline spike. Luca Guadagnino edits the final tiebreak with pure kinetic obsession.',
+    likes_count: 96,
+    critique_style: 'craft_focused',
+    depth_score: 2.6,
+    daysAgo: 7,
+  },
+  {
+    title: 'The Substance',
+    author_name: 'Soraia Mendes',
+    rating: 4,
+    headline: 'Neon body-horror satire pushed fearlessly past the edge',
+    body: 'Coralie Fargeat refuses subtlety and wins because of it. Demi Moore gives the most fearless, blistering performance of her career.',
+    contains_spoilers: true,
+    likes_count: 88,
+    critique_style: 'personal_reflection',
+    depth_score: 2.4,
+    daysAgo: 8,
+  },
+  {
+    title: 'Nosferatu',
+    author_name: 'Henrik Solberg',
+    rating: 4,
+    headline: 'Moonlit shadows thick enough to freeze your breath',
+    body: 'Robert Eggers shoots every candlelit corridor like a haunted 19th-century etching. Lily-Rose Depp and Bill Skarsgård commit completely to the feverish gothic dread.',
+    likes_count: 52,
+    critique_style: 'craft_focused',
+    depth_score: 2.6,
+    daysAgo: 9,
+  },
+  {
+    title: 'Flow',
+    author_name: 'Mina Park',
+    rating: 5,
+    headline: 'Not a single word of dialogue, yet every frame speaks volumes',
+    body: 'Gints Zilbalodis captures animal instinct, trust, and survival in a drowned world with painterly fluidity. One of the purest animated adventures in years.',
+    likes_count: 63,
+    critique_style: 'personal_reflection',
+    depth_score: 2.7,
+    daysAgo: 10,
+  },
+  {
+    title: 'Parasite',
+    author_name: 'Julian Mercer',
+    rating: 5,
+    headline: 'Architectural precision hiding a trapdoor underneath',
+    body: 'Every staircase, window, and rainstorm serves Bong Joon-ho’s razor-sharp social blueprint. Still as funny, tense, and devastating on the fifth watch.',
+    likes_count: 158,
+    critique_style: 'analytical',
+    depth_score: 3.0,
+    daysAgo: 12,
+  },
+  {
+    title: 'In the Mood for Love',
+    author_name: 'Aiko Fujimoto',
+    rating: 5,
+    headline: 'Longing measured in noodle stairs, cigarette smoke, and slow motion',
+    body: 'Christopher Doyle’s crimson frames and Shigeru Umebayashi’s waltz turn restraint into the most romantic grammar cinema has ever invented.',
+    likes_count: 134,
+    critique_style: 'personal_reflection',
+    depth_score: 2.9,
+    daysAgo: 14,
+  },
+];
+
+export async function ensureSeededPg(): Promise<void> {
+  if (seededComplete) return;
   if (!seedPromise) {
     seedPromise = (async () => {
       try {
-        const [{ total }] = await db
-          .select({ total: count() })
-          .from(movies);
+        const [{ total }] = await db.select({ total: count() }).from(movies);
+        if (total < CATALOG_MOVIES.length) {
+          for (const g of GENRES) {
+            await db
+              .insert(genres)
+              .values({ id: g.id, tmdbId: g.tmdb_id, name: g.name })
+              .onConflictDoNothing();
+          }
 
-        if (total >= CATALOG_MOVIES.length) {
-          return;
-        }
+          for (let i = 0; i < CATALOG_MOVIES.length; i += 1) {
+            const seed = CATALOG_MOVIES[i];
+            const movieId = i + 1;
+            const tmdbId = 50000 + movieId;
+            const posterVal =
+              seed.poster_path && /^https?:\/\//i.test(seed.poster_path)
+                ? seed.poster_path
+                : null;
+            await db
+              .insert(movies)
+              .values({
+                id: movieId,
+                tmdbId,
+                title: seed.title,
+                releaseYear: seed.release_year,
+                overview: seed.overview,
+                posterPath: posterVal,
+                director: seed.director,
+                runtimeMin: seed.runtime_min,
+                country: seed.country,
+                motif: seed.motif,
+                paletteJson: JSON.stringify(seed.palette),
+                visualNote: seed.visual_note,
+                popularity: seed.popularity,
+                voteAvg: seed.vote_avg,
+                voteCount: seed.vote_count,
+              })
+              .onConflictDoNothing();
 
-        await db
-          .insert(genres)
-          .values(
-            GENRES.map((g) => ({
-              id: g.id,
-              tmdbId: g.tmdb_id,
-              name: g.name,
-            }))
-          )
-          .onConflictDoUpdate({
-            target: genres.id,
-            set: {
-              tmdbId: sql`excluded.tmdb_id`,
-              name: sql`excluded.name`,
-            },
-          });
-
-        const movieValues = CATALOG_MOVIES.map((m) => ({
-          id: m.id,
-          tmdbId: m.tmdb_id,
-          title: m.title,
-          releaseYear: m.release_year,
-          overview: m.overview,
-          posterPath: m.poster_path,
-          director: m.director,
-          runtimeMin: m.runtime_min,
-          country: m.country,
-          motif: m.motif,
-          paletteJson: JSON.stringify(m.palette),
-          visualNote: m.visual_note,
-          popularity: m.popularity,
-          voteAvg: m.vote_avg,
-          voteCount: m.vote_count,
-        }));
-
-        const chunkSize = 50;
-        for (let i = 0; i < movieValues.length; i += chunkSize) {
-          await db
-            .insert(movies)
-            .values(movieValues.slice(i, i + chunkSize))
-            .onConflictDoUpdate({
-              target: movies.id,
-              set: {
-                tmdbId: sql`excluded.tmdb_id`,
-                title: sql`excluded.title`,
-                releaseYear: sql`excluded.release_year`,
-                overview: sql`excluded.overview`,
-                posterPath: sql`excluded.poster_path`,
-                director: sql`excluded.director`,
-                runtimeMin: sql`excluded.runtime_min`,
-                country: sql`excluded.country`,
-                motif: sql`excluded.motif`,
-                paletteJson: sql`excluded.palette_json`,
-                visualNote: sql`excluded.visual_note`,
-                popularity: sql`excluded.popularity`,
-                voteAvg: sql`excluded.vote_avg`,
-                voteCount: sql`excluded.vote_count`,
-              },
-            });
-        }
-
-        const linkValues: Array<{ movieId: number; genreId: number }> = [];
-        for (const m of CATALOG_MOVIES) {
-          for (const genreId of m.genreIds) {
-            linkValues.push({ movieId: m.id, genreId });
+            for (const gId of seed.genreIds) {
+              await db
+                .insert(movieGenres)
+                .values({ movieId, genreId: gId })
+                .onConflictDoNothing();
+            }
           }
         }
-        for (let i = 0; i < linkValues.length; i += 100) {
-          await db
-            .insert(movieGenres)
-            .values(linkValues.slice(i, i + 100))
-            .onConflictDoNothing();
+
+        const [{ revTotal }] = await db
+          .select({ revTotal: count() })
+          .from(reviews);
+        if (revTotal === 0) {
+          const allTitles = STARTER_REVIEWS.map((s) => s.title);
+          const matchedMovies = await db
+            .select({ id: movies.id, title: movies.title })
+            .from(movies)
+            .where(inArray(movies.title, allTitles));
+          const titleToId = new Map(
+            matchedMovies.map((m) => [m.title.toLowerCase(), m.id])
+          );
+
+          for (const rev of STARTER_REVIEWS) {
+            const movieId = titleToId.get(rev.title.toLowerCase());
+            if (!movieId) continue;
+            const createdAt = new Date(Date.now() - rev.daysAgo * 86400_000);
+            await db.insert(reviews).values({
+              movieId,
+              userId: null,
+              authorName: rev.author_name,
+              rating: rev.rating,
+              headline: rev.headline,
+              body: rev.body,
+              containsSpoilers: Boolean(rev.contains_spoilers),
+              likesCount: rev.likes_count,
+              aiSpoilerProb: rev.contains_spoilers ? 0.86 : 0.08,
+              aiFlagged: false,
+              aiModerationStatus: 'approved',
+              aiCritiqueStyle: rev.critique_style,
+              aiDepthScore: rev.depth_score,
+              createdAt,
+              updatedAt: createdAt,
+            });
+          }
         }
-      } catch (error) {
+
+        seededComplete = true;
+      } catch (err) {
         seedPromise = null;
-        wrapDbError('Catalog seeding failed', error);
+        wrapDbError('Catalog seeding failed', err);
       }
     })();
   }
   await seedPromise;
 }
 
-type PgMovieRow = typeof movies.$inferSelect;
+function parsePalette(raw: string): [string, string, string] {
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length === 3) {
+      return [String(parsed[0]), String(parsed[1]), String(parsed[2])];
+    }
+  } catch {
+    // fallback
+  }
+  return ['#18181b', '#27272a', '#d97706'];
+}
 
-async function hydratePgMovies(
-  rows: PgMovieRow[],
+async function hydrateMovies(
+  rows: Array<typeof movies.$inferSelect>,
   userId: number | null
 ): Promise<Movie[]> {
   if (rows.length === 0) return [];
-
-  const allGenres = await db
-    .select({
-      id: genres.id,
-      tmdb_id: genres.tmdbId,
-      name: genres.name,
-    })
-    .from(genres)
-    .orderBy(asc(genres.name));
-
-  const genreMap = new Map<number, Genre>(allGenres.map((g) => [g.id, g]));
   const ids = rows.map((r) => r.id);
 
-  const linkRows = await db
-    .select({
-      movieId: movieGenres.movieId,
-      genreId: movieGenres.genreId,
-    })
-    .from(movieGenres)
-    .where(inArray(movieGenres.movieId, ids));
+  const [allGenresList, mgRows, userRatingRows] = await Promise.all([
+    db.select().from(genres),
+    db.select().from(movieGenres).where(inArray(movieGenres.movieId, ids)),
+    userId
+      ? db
+          .select({ movieId: ratings.movieId, rating: ratings.rating })
+          .from(ratings)
+          .where(
+            and(eq(ratings.userId, userId), inArray(ratings.movieId, ids))
+          )
+      : Promise.resolve([]),
+  ]);
 
-  const genresByMovie = new Map<number, Genre[]>();
-  for (const link of linkRows) {
-    const genre = genreMap.get(link.genreId);
-    if (!genre) continue;
-    const list = genresByMovie.get(link.movieId) ?? [];
-    list.push(genre);
-    genresByMovie.set(link.movieId, list);
+  const genreMap = new Map<number, Genre>();
+  for (const g of allGenresList) {
+    genreMap.set(g.id, { id: g.id, tmdb_id: g.tmdbId, name: g.name });
   }
 
-  const userRatingsMap = new Map<number, number>();
-  if (userId) {
-    const ratingRows = await db
-      .select({
-        movieId: ratings.movieId,
-        rating: ratings.rating,
-      })
-      .from(ratings)
-      .where(and(eq(ratings.userId, userId), inArray(ratings.movieId, ids)));
+  const movieGenreMap = new Map<number, Genre[]>();
+  for (const link of mgRows) {
+    const g = genreMap.get(link.genreId);
+    if (!g) continue;
+    const arr = movieGenreMap.get(link.movieId) ?? [];
+    arr.push(g);
+    movieGenreMap.set(link.movieId, arr);
+  }
 
-    for (const r of ratingRows) {
-      userRatingsMap.set(r.movieId, r.rating);
-    }
+  const userRatingMap = new Map<number, number>();
+  for (const r of userRatingRows) {
+    userRatingMap.set(r.movieId, r.rating);
   }
 
   return rows.map((row) => {
-    const movieGenreList = genresByMovie.get(row.id) ?? [];
-    let palette: [string, string, string] = ['#0F1012', '#26282E', '#C5A572'];
-    try {
-      const parsed = JSON.parse(row.paletteJson);
-      if (Array.isArray(parsed) && parsed.length === 3) {
-        palette = parsed as [string, string, string];
-      }
-    } catch {
-      // default palette
-    }
-
+    const mGenres = (movieGenreMap.get(row.id) ?? []).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
     return {
       id: row.id,
       tmdb_id: row.tmdbId,
@@ -219,19 +368,120 @@ async function hydratePgMovies(
       runtime_min: row.runtimeMin,
       country: row.country,
       motif: row.motif as PosterMotif,
-      palette,
+      palette: parsePalette(row.paletteJson),
       visual_note: row.visualNote,
       popularity: row.popularity,
       vote_avg: row.voteAvg,
       vote_count: row.voteCount,
-      genres: movieGenreList,
-      genreIds: movieGenreList.map((g) => g.id),
-      user_rating: userRatingsMap.get(row.id) ?? null,
+      genres: mGenres,
+      genreIds: mGenres.map((g) => g.id),
+      user_rating: userRatingMap.get(row.id) ?? null,
     };
   });
 }
 
-function formatUserAccount(
+function mapReviewRow(
+  row: {
+    id: number;
+    movieId: number;
+    userId: number | null;
+    authorName: string;
+    rating: number;
+    headline: string;
+    body: string;
+    containsSpoilers: boolean;
+    likesCount: number;
+    aiSpoilerProb: number | null;
+    aiFlagged: boolean;
+    aiModerationStatus: string;
+    aiCritiqueStyle: string | null;
+    aiDepthScore: number | null;
+    createdAt: Date;
+    movieTitle?: string | null;
+    movieYear?: number | null;
+    movieDirector?: string | null;
+  },
+  likedSet: Set<number>,
+  viewerUserId: number | null,
+  viewerIsAdmin: boolean
+): ReviewRecord {
+  return {
+    id: row.id,
+    movie_id: row.movieId,
+    movie_title: row.movieTitle ?? undefined,
+    movie_year: row.movieYear ?? undefined,
+    movie_director: row.movieDirector ?? undefined,
+    user_id: row.userId,
+    author_name: row.authorName,
+    rating: row.rating,
+    headline: row.headline,
+    body: row.body,
+    contains_spoilers: Boolean(row.containsSpoilers),
+    likes_count: row.likesCount,
+    liked_by_me: likedSet.has(row.id),
+    can_delete:
+      viewerIsAdmin || (viewerUserId !== null && row.userId === viewerUserId),
+    ai_spoiler_prob: row.aiSpoilerProb,
+    ai_flagged: Boolean(row.aiFlagged),
+    ai_moderation_status:
+      row.aiModerationStatus === 'flagged' ? 'flagged' : 'approved',
+    ai_critique_style: row.aiCritiqueStyle,
+    ai_depth_score: row.aiDepthScore,
+    created_at: row.createdAt.toISOString(),
+  };
+}
+
+export async function getMovieBasicForPoster(movieId: number): Promise<{
+  id: number;
+  title: string;
+  release_year: number;
+  poster_path: string | null;
+} | null> {
+  try {
+    await ensureSeededPg();
+    const [row] = await db
+      .select({
+        id: movies.id,
+        title: movies.title,
+        release_year: movies.releaseYear,
+        poster_path: movies.posterPath,
+      })
+      .from(movies)
+      .where(eq(movies.id, movieId))
+      .limit(1);
+    return row ?? null;
+  } catch (err) {
+    wrapDbError('Poster movie lookup failed', err);
+  }
+}
+
+export async function saveResolvedPosterUrl(
+  movieId: number,
+  posterUrl: string
+): Promise<void> {
+  try {
+    await db
+      .update(movies)
+      .set({ posterPath: posterUrl })
+      .where(eq(movies.id, movieId));
+  } catch (err) {
+    console.error('Failed to persist resolved poster URL:', err);
+  }
+}
+
+export async function getRatingsCountForUser(userId: number): Promise<number> {
+  try {
+    const [{ total }] = await db
+      .select({ total: count() })
+      .from(ratings)
+      .where(eq(ratings.userId, userId));
+    return total;
+  } catch (err) {
+    wrapDbError('Failed to count user ratings', err);
+  }
+}
+
+function toUserAccount(
   row: typeof users.$inferSelect,
   ratingsCount: number
 ): UserAccount {
@@ -249,14 +499,6 @@ function formatUserAccount(
   };
 }
 
-export async function getRatingsCountForUser(userId: number): Promise<number> {
-  const [{ cnt }] = await db
-    .select({ cnt: count() })
-    .from(ratings)
-    .where(eq(ratings.userId, userId));
-  return cnt;
-}
-
 export async function getOrCreateFirebaseUser(
   uid: string,
   email: string,
@@ -264,30 +506,29 @@ export async function getOrCreateFirebaseUser(
 ): Promise<UserAccount> {
   try {
     const cleanEmail = email.trim().toLowerCase();
-    const cleanName =
-      displayName.trim().replace(/\s+/g, ' ').slice(0, 80) ||
-      cleanEmail.split('@')[0] ||
-      'Member';
+    const cleanName = displayName.trim() || cleanEmail.split('@')[0] || 'Member';
+    const now = new Date();
 
-    const existingByEmail = await db
+    // First check if a password account already exists with this email so we link its uid cleanly
+    const [existingByEmail] = await db
       .select()
       .from(users)
       .where(eq(users.email, cleanEmail))
       .limit(1);
 
-    let userRow: typeof users.$inferSelect;
-    if (existingByEmail[0] && existingByEmail[0].uid !== uid) {
+    let saved: typeof users.$inferSelect;
+    if (existingByEmail && !existingByEmail.uid) {
       const [updated] = await db
         .update(users)
         .set({
           uid,
-          displayName: existingByEmail[0].displayName || cleanName,
-          emailVerifiedAt: existingByEmail[0].emailVerifiedAt ?? new Date(),
+          displayName: existingByEmail.displayName || cleanName,
+          emailVerifiedAt: existingByEmail.emailVerifiedAt ?? now,
           deletedAt: null,
         })
-        .where(eq(users.id, existingByEmail[0].id))
+        .where(eq(users.id, existingByEmail.id))
         .returning();
-      userRow = updated;
+      saved = updated;
     } else {
       const [upserted] = await db
         .insert(users)
@@ -295,73 +536,62 @@ export async function getOrCreateFirebaseUser(
           uid,
           email: cleanEmail,
           displayName: cleanName,
-          emailVerifiedAt: new Date(),
+          role: 'member',
+          emailVerifiedAt: now,
         })
         .onConflictDoUpdate({
           target: users.uid,
           set: {
             email: cleanEmail,
             displayName: cleanName,
-            emailVerifiedAt: sql`COALESCE(${users.emailVerifiedAt}, NOW())`,
+            emailVerifiedAt: now,
             deletedAt: null,
           },
         })
         .returning();
-      userRow = upserted;
+      saved = upserted;
     }
 
-    const ratingsCount = await getRatingsCountForUser(userRow.id);
-    return formatUserAccount(userRow, ratingsCount);
-  } catch (error) {
-    wrapDbError('Firebase user sync failed', error);
+    const rCount = await getRatingsCountForUser(saved.id);
+    return toUserAccount(saved, rCount);
+  } catch (err) {
+    wrapDbError('Firebase user sync failed', err);
   }
 }
 
 export async function findUserByEmailPg(email: string) {
   try {
-    const rows = await db
+    const [row] = await db
       .select()
       .from(users)
-      .where(and(eq(users.email, email), isNull(users.deletedAt)))
+      .where(
+        and(eq(users.email, email.trim().toLowerCase()), isNull(users.deletedAt))
+      )
       .limit(1);
-    return rows[0] ?? null;
-  } catch (error) {
-    wrapDbError('User lookup failed', error);
+    return row ?? null;
+  } catch (err) {
+    wrapDbError('User email lookup failed', err);
   }
 }
 
-export async function createPasswordUserPg(
-  email: string,
-  displayName: string,
-  passwordHash: string
-): Promise<UserAccount> {
+export async function createPasswordUserPg(params: {
+  email: string;
+  displayName: string;
+  passwordHash: string;
+}): Promise<UserAccount> {
   try {
-    const [inserted] = await db
+    const [created] = await db
       .insert(users)
       .values({
-        email,
-        displayName,
-        passwordHash,
+        email: params.email.trim().toLowerCase(),
+        displayName: params.displayName.trim(),
+        role: 'member',
+        passwordHash: params.passwordHash,
       })
       .returning();
-    return formatUserAccount(inserted, 0);
-  } catch (error) {
-    wrapDbError('User registration failed', error);
-  }
-}
-
-export async function markEmailVerifiedPg(userId: number): Promise<UserAccount | null> {
-  try {
-    const [updated] = await db
-      .update(users)
-      .set({ emailVerifiedAt: new Date() })
-      .where(eq(users.id, userId))
-      .returning();
-    if (!updated) return null;
-    const ratingsCount = await getRatingsCountForUser(userId);
-    return formatUserAccount(updated, ratingsCount);
-  } catch (error) {
-    wrapDbError('Email verification update failed', error);
+    return toUserAccount(created, 0);
+  } catch (err) {
+    wrapDbError('User registration failed', err);
   }
 }
 
@@ -380,18 +610,21 @@ export async function createSessionPg(
       createdAt,
       expiresAt,
     });
-  } catch (error) {
-    wrapDbError('Session creation failed', error);
+  } catch (err) {
+    wrapDbError('Session creation failed', err);
   }
 }
 
-export async function resolveSessionByHashPg(tokenHash: string) {
+export async function resolveSessionByHashPg(tokenHash: string): Promise<{
+  user: UserAccount;
+  csrfToken: string;
+  tokenHash: string;
+} | null> {
   try {
+    const now = Date.now();
     const rows = await db
       .select({
-        tokenHash: sessions.tokenHash,
-        csrfToken: sessions.csrfToken,
-        expiresAt: sessions.expiresAt,
+        session: sessions,
         user: users,
       })
       .from(sessions)
@@ -399,52 +632,51 @@ export async function resolveSessionByHashPg(tokenHash: string) {
       .where(and(eq(sessions.tokenHash, tokenHash), isNull(users.deletedAt)))
       .limit(1);
 
-    const row = rows[0];
-    if (!row) return null;
-
-    if (row.expiresAt < Date.now()) {
+    const match = rows[0];
+    if (!match) return null;
+    if (match.session.expiresAt < now) {
       await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
       return null;
     }
 
-    const ratingsCount = await getRatingsCountForUser(row.user.id);
+    const rCount = await getRatingsCountForUser(match.user.id);
     return {
-      tokenHash: row.tokenHash,
-      csrfToken: row.csrfToken,
-      user: formatUserAccount(row.user, ratingsCount),
+      user: toUserAccount(match.user, rCount),
+      csrfToken: match.session.csrfToken,
+      tokenHash: match.session.tokenHash,
     };
-  } catch (error) {
-    wrapDbError('Session resolution failed', error);
+  } catch (err) {
+    wrapDbError('Session resolution failed', err);
   }
 }
 
 export async function deleteSessionByHashPg(tokenHash: string): Promise<void> {
   try {
     await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
-  } catch (error) {
-    wrapDbError('Session deletion failed', error);
+  } catch (err) {
+    wrapDbError('Session deletion failed', err);
   }
 }
 
 export async function isLoginRateLimitedPg(
   email: string,
   ip: string,
-  windowStartMs: number
+  windowStart: number
 ): Promise<boolean> {
   try {
-    const [{ cnt }] = await db
-      .select({ cnt: count() })
+    const [{ total }] = await db
+      .select({ total: count() })
       .from(loginAttempts)
       .where(
         and(
           eq(loginAttempts.email, email),
           eq(loginAttempts.ip, ip),
-          gte(loginAttempts.attemptedAt, windowStartMs)
+          gte(loginAttempts.attemptedAt, windowStart)
         )
       );
-    return cnt >= 5;
-  } catch (error) {
-    wrapDbError('Login rate-limit check failed', error);
+    return total >= 8;
+  } catch (err) {
+    wrapDbError('Login rate limit check failed', err);
   }
 }
 
@@ -458,8 +690,8 @@ export async function recordFailedLoginPg(
       ip,
       attemptedAt: Date.now(),
     });
-  } catch (error) {
-    wrapDbError('Failed login recording failed', error);
+  } catch (err) {
+    wrapDbError('Failed login record failed', err);
   }
 }
 
@@ -471,8 +703,25 @@ export async function clearFailedLoginsPg(
     await db
       .delete(loginAttempts)
       .where(and(eq(loginAttempts.email, email), eq(loginAttempts.ip, ip)));
-  } catch (error) {
-    wrapDbError('Clear login attempts failed', error);
+  } catch (err) {
+    wrapDbError('Clear failed logins failed', err);
+  }
+}
+
+export async function markEmailVerifiedPg(
+  userId: number
+): Promise<UserAccount | null> {
+  try {
+    const [updated] = await db
+      .update(users)
+      .set({ emailVerifiedAt: new Date() })
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .returning();
+    if (!updated) return null;
+    const rCount = await getRatingsCountForUser(updated.id);
+    return toUserAccount(updated, rCount);
+  } catch (err) {
+    wrapDbError('Email verification update failed', err);
   }
 }
 
@@ -487,8 +736,8 @@ export async function createPasswordResetPg(
       tokenHash,
       expiresAt,
     });
-  } catch (error) {
-    wrapDbError('Password reset creation failed', error);
+  } catch (err) {
+    wrapDbError('Password reset token creation failed', err);
   }
 }
 
@@ -498,31 +747,27 @@ export async function consumePasswordResetPg(
 ): Promise<boolean> {
   try {
     const now = Date.now();
-    const rows = await db
+    const [reset] = await db
       .select()
       .from(passwordResets)
       .where(eq(passwordResets.tokenHash, tokenHash))
       .limit(1);
-
-    const resetRow = rows[0];
-    if (!resetRow || resetRow.usedAt !== null || resetRow.expiresAt < now) {
+    if (!reset || reset.usedAt !== null || reset.expiresAt < now) {
       return false;
     }
 
-    await db.transaction(async (tx) => {
-      await tx
-        .update(users)
-        .set({ passwordHash: newPasswordHash })
-        .where(eq(users.id, resetRow.userId));
-      await tx
-        .update(passwordResets)
-        .set({ usedAt: now })
-        .where(eq(passwordResets.id, resetRow.id));
-      await tx.delete(sessions).where(eq(sessions.userId, resetRow.userId));
-    });
+    await db
+      .update(passwordResets)
+      .set({ usedAt: now })
+      .where(eq(passwordResets.id, reset.id));
+    await db
+      .update(users)
+      .set({ passwordHash: newPasswordHash })
+      .where(eq(users.id, reset.userId));
+    await db.delete(sessions).where(eq(sessions.userId, reset.userId));
     return true;
-  } catch (error) {
-    wrapDbError('Password reset consumption failed', error);
+  } catch (err) {
+    wrapDbError('Password reset consumption failed', err);
   }
 }
 
@@ -537,204 +782,607 @@ export async function listMoviesPg(params: {
   userId: number | null;
 }) {
   try {
-    await ensureCatalogSeeded();
+    await ensureSeededPg();
     const perPage = 24;
-
     const conditions = [];
 
-    if (params.q.length > 0) {
+    if (params.q) {
       const pattern = `%${params.q}%`;
       conditions.push(
         or(
           ilike(movies.title, pattern),
           ilike(movies.director, pattern),
-          ilike(movies.overview, pattern)
+          ilike(movies.overview, pattern),
+          ilike(movies.country, pattern)
         )
       );
     }
-
-    if (params.director.length > 0) {
+    if (params.director) {
       conditions.push(eq(movies.director, params.director));
     }
-
-    if (params.genreId !== null) {
-      const matchingGenreMovies = await db
-        .select({ movieId: movieGenres.movieId })
-        .from(movieGenres)
-        .where(eq(movieGenres.genreId, params.genreId));
-
-      const allowedIds = matchingGenreMovies.map((r) => r.movieId);
-      if (allowedIds.length === 0) {
-        conditions.push(sql`FALSE`);
-      } else {
-        conditions.push(inArray(movies.id, allowedIds));
-      }
-    }
-
-    if (params.year !== null) {
+    if (params.year) {
       conditions.push(eq(movies.releaseYear, params.year));
-    } else if (params.decade !== null) {
+    }
+    if (params.decade) {
       conditions.push(
         and(
           gte(movies.releaseYear, params.decade),
-          lt(movies.releaseYear, params.decade + 10)
+          lte(movies.releaseYear, params.decade + 9)
         )
       );
     }
+    if (params.genreId) {
+      const matchingLinks = await db
+        .select({ movieId: movieGenres.movieId })
+        .from(movieGenres)
+        .where(eq(movieGenres.genreId, params.genreId));
+      const matchingIds = matchingLinks.map((l) => l.movieId);
+      if (matchingIds.length === 0) {
+        const [allGenresList, directorRows, yearRows] = await Promise.all([
+          db.select().from(genres).orderBy(asc(genres.name)),
+          db
+            .select({ name: movies.director, cnt: count() })
+            .from(movies)
+            .groupBy(movies.director)
+            .orderBy(asc(movies.director)),
+          db
+            .selectDistinct({ year: movies.releaseYear })
+            .from(movies)
+            .orderBy(desc(movies.releaseYear)),
+        ]);
+        return {
+          movies: [],
+          total: 0,
+          page: 1,
+          perPage,
+          totalPages: 1,
+          genres: allGenresList.map((g) => ({
+            id: g.id,
+            tmdb_id: g.tmdbId,
+            name: g.name,
+          })),
+          directors: directorRows.map((d) => ({ name: d.name, count: d.cnt })),
+          years: yearRows.map((y) => y.year),
+        };
+      }
+      conditions.push(inArray(movies.id, matchingIds));
+    }
 
-    const whereExpr = conditions.length > 0 ? and(...conditions) : undefined;
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    let orderByCols;
+    switch (params.sort) {
+      case 'rating':
+        orderByCols = [desc(movies.voteAvg), desc(movies.voteCount)];
+        break;
+      case 'newest':
+        orderByCols = [desc(movies.releaseYear), desc(movies.popularity)];
+        break;
+      case 'oldest':
+        orderByCols = [asc(movies.releaseYear), desc(movies.voteAvg)];
+        break;
+      case 'title':
+        orderByCols = [asc(movies.title)];
+        break;
+      default:
+        orderByCols = [desc(movies.popularity), desc(movies.voteAvg)];
+        break;
+    }
 
     const [{ total }] = await db
       .select({ total: count() })
       .from(movies)
-      .where(whereExpr);
+      .where(whereClause);
 
     const totalPages = Math.max(1, Math.ceil(total / perPage));
     const safePage = Math.min(Math.max(1, params.page), totalPages);
     const offset = (safePage - 1) * perPage;
 
-    let orderByClauses;
-    if (params.sort === 'rating') {
-      orderByClauses = [
-        desc(movies.voteAvg),
-        desc(movies.voteCount),
-        asc(movies.id),
-      ];
-    } else if (params.sort === 'newest') {
-      orderByClauses = [
-        desc(movies.releaseYear),
-        desc(movies.popularity),
-        asc(movies.id),
-      ];
-    } else if (params.sort === 'oldest') {
-      orderByClauses = [
-        asc(movies.releaseYear),
-        desc(movies.popularity),
-        asc(movies.id),
-      ];
-    } else if (params.sort === 'title') {
-      orderByClauses = [asc(movies.title), asc(movies.id)];
-    } else {
-      orderByClauses = [
-        desc(movies.popularity),
-        desc(movies.voteAvg),
-        asc(movies.id),
-      ];
-    }
+    const [pageRows, allGenresList, directorRows, yearRows] = await Promise.all(
+      [
+        db
+          .select()
+          .from(movies)
+          .where(whereClause)
+          .orderBy(...orderByCols)
+          .limit(perPage)
+          .offset(offset),
+        db.select().from(genres).orderBy(asc(genres.name)),
+        db
+          .select({ name: movies.director, cnt: count() })
+          .from(movies)
+          .groupBy(movies.director)
+          .orderBy(asc(movies.director)),
+        db
+          .selectDistinct({ year: movies.releaseYear })
+          .from(movies)
+          .orderBy(desc(movies.releaseYear)),
+      ]
+    );
 
-    const rows = await db
-      .select()
-      .from(movies)
-      .where(whereExpr)
-      .orderBy(...orderByClauses)
-      .limit(perPage)
-      .offset(offset);
+    const hydrated = await hydrateMovies(pageRows, params.userId);
 
-    const hydratedMovies = await hydratePgMovies(rows, params.userId);
-
-    const allGenres = await db
-      .select({
-        id: genres.id,
-        tmdb_id: genres.tmdbId,
-        name: genres.name,
-      })
-      .from(genres)
-      .orderBy(asc(genres.name));
-
-    const directorRows = await db
-      .select({
-        name: movies.director,
-        count: count(),
-      })
-      .from(movies)
-      .groupBy(movies.director)
-      .orderBy(sql`LOWER(${movies.director}) ASC`);
-
-    const directorsList: DirectorSummary[] = directorRows.map((d) => ({
+    const directors: DirectorSummary[] = directorRows.map((d) => ({
       name: d.name,
-      count: Number(d.count),
+      count: d.cnt,
     }));
 
-    const yearRows = await db
-      .selectDistinct({ releaseYear: movies.releaseYear })
-      .from(movies)
-      .orderBy(desc(movies.releaseYear));
-
     return {
-      movies: hydratedMovies,
+      movies: hydrated,
       total,
       page: safePage,
       perPage,
       totalPages,
-      genres: allGenres,
-      directors: directorsList,
-      years: yearRows.map((y) => y.releaseYear),
+      genres: allGenresList.map((g) => ({
+        id: g.id,
+        tmdb_id: g.tmdbId,
+        name: g.name,
+      })),
+      directors,
+      years: yearRows.map((y) => y.year),
     };
-  } catch (error) {
-    wrapDbError('Catalogue query failed', error);
+  } catch (err) {
+    wrapDbError('Catalogue query failed', err);
+  }
+}
+
+export async function getDiscoverDataPg(
+  userId: number | null,
+  voterKey: string | null
+): Promise<DiscoverPayload> {
+  try {
+    await ensureSeededPg();
+
+    const [trendingRows, newReleaseRows, topRatedRows] = await Promise.all([
+      db
+        .select()
+        .from(movies)
+        .orderBy(desc(movies.popularity), desc(movies.releaseYear))
+        .limit(12),
+      db
+        .select()
+        .from(movies)
+        .where(gte(movies.releaseYear, 2024))
+        .orderBy(desc(movies.releaseYear), desc(movies.popularity))
+        .limit(12),
+      db
+        .select()
+        .from(movies)
+        .orderBy(desc(movies.voteAvg), desc(movies.voteCount))
+        .limit(12),
+    ]);
+
+    const [trending, newReleases, topRated, recentReviews] = await Promise.all([
+      hydrateMovies(trendingRows, userId),
+      hydrateMovies(newReleaseRows, userId),
+      hydrateMovies(topRatedRows, userId),
+      listReviewsPg({
+        sort: 'popular',
+        limit: 6,
+        viewerUserId: userId,
+        viewerIsAdmin: false,
+        voterKey,
+      }),
+    ]);
+
+    return { trending, newReleases, topRated, recentReviews };
+  } catch (err) {
+    wrapDbError('Discover feed query failed', err);
+  }
+}
+
+export async function listReviewsPg(params: {
+  movieId?: number | null;
+  sort?: string;
+  limit?: number;
+  moderationFilter?: 'all' | 'flagged' | 'spoiler';
+  viewerUserId: number | null;
+  viewerIsAdmin: boolean;
+  voterKey: string | null;
+}): Promise<ReviewRecord[]> {
+  try {
+    await ensureSeededPg();
+    const limitVal = Math.min(Math.max(1, params.limit ?? 40), 120);
+    const conditions = [];
+
+    if (params.movieId) {
+      conditions.push(eq(reviews.movieId, params.movieId));
+    }
+    if (params.sort === 'new-releases') {
+      conditions.push(gte(movies.releaseYear, 2024));
+    }
+    if (params.moderationFilter === 'flagged') {
+      conditions.push(eq(reviews.aiModerationStatus, 'flagged'));
+    } else if (params.moderationFilter === 'spoiler') {
+      conditions.push(eq(reviews.containsSpoilers, true));
+    }
+
+    let orderCols;
+    switch (params.sort) {
+      case 'popular':
+        orderCols = [desc(reviews.likesCount), desc(reviews.createdAt)];
+        break;
+      case 'highest':
+        orderCols = [desc(reviews.rating), desc(reviews.likesCount)];
+        break;
+      case 'insightful':
+        orderCols = [
+          sql`${reviews.aiDepthScore} DESC NULLS LAST`,
+          desc(reviews.likesCount),
+          desc(reviews.createdAt),
+        ];
+        break;
+      case 'new-releases':
+        orderCols = [desc(movies.releaseYear), desc(reviews.createdAt)];
+        break;
+      default:
+        orderCols = [desc(reviews.createdAt), desc(reviews.id)];
+        break;
+    }
+
+    const rows = await db
+      .select({
+        id: reviews.id,
+        movieId: reviews.movieId,
+        userId: reviews.userId,
+        authorName: reviews.authorName,
+        rating: reviews.rating,
+        headline: reviews.headline,
+        body: reviews.body,
+        containsSpoilers: reviews.containsSpoilers,
+        likesCount: reviews.likesCount,
+        aiSpoilerProb: reviews.aiSpoilerProb,
+        aiFlagged: reviews.aiFlagged,
+        aiModerationStatus: reviews.aiModerationStatus,
+        aiCritiqueStyle: reviews.aiCritiqueStyle,
+        aiDepthScore: reviews.aiDepthScore,
+        createdAt: reviews.createdAt,
+        movieTitle: movies.title,
+        movieYear: movies.releaseYear,
+        movieDirector: movies.director,
+      })
+      .from(reviews)
+      .innerJoin(movies, eq(reviews.movieId, movies.id))
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(...orderCols)
+      .limit(limitVal);
+
+    const likedSet = new Set<number>();
+    if (params.voterKey && rows.length > 0) {
+      const reviewIds = rows.map((r) => r.id);
+      const likes = await db
+        .select({ reviewId: reviewLikes.reviewId })
+        .from(reviewLikes)
+        .where(
+          and(
+            eq(reviewLikes.voterKey, params.voterKey),
+            inArray(reviewLikes.reviewId, reviewIds)
+          )
+        );
+      for (const l of likes) likedSet.add(l.reviewId);
+    }
+
+    return rows.map((r) =>
+      mapReviewRow(r, likedSet, params.viewerUserId, params.viewerIsAdmin)
+    );
+  } catch (err) {
+    wrapDbError('Reviews query failed', err);
+  }
+}
+
+export async function createMovieReviewPg(params: {
+  movieId: number;
+  userId: number | null;
+  authorName: string;
+  rating: number;
+  headline: string;
+  body: string;
+  containsSpoilers: boolean;
+  aiSpoilerProb?: number | null;
+  aiFlagged?: boolean;
+  aiModerationStatus?: 'approved' | 'flagged';
+  aiCritiqueStyle?: string | null;
+  aiDepthScore?: number | null;
+}): Promise<{ found: boolean; review?: ReviewRecord }> {
+  try {
+    await ensureSeededPg();
+    const [film] = await db
+      .select({
+        id: movies.id,
+        title: movies.title,
+        releaseYear: movies.releaseYear,
+        director: movies.director,
+      })
+      .from(movies)
+      .where(eq(movies.id, params.movieId))
+      .limit(1);
+
+    if (!film) return { found: false };
+
+    const [inserted] = await db
+      .insert(reviews)
+      .values({
+        movieId: params.movieId,
+        userId: params.userId,
+        authorName: params.authorName,
+        rating: params.rating,
+        headline: params.headline,
+        body: params.body,
+        containsSpoilers: params.containsSpoilers,
+        likesCount: 0,
+        aiSpoilerProb: params.aiSpoilerProb ?? null,
+        aiFlagged: Boolean(params.aiFlagged),
+        aiModerationStatus: params.aiModerationStatus ?? 'approved',
+        aiCritiqueStyle: params.aiCritiqueStyle ?? null,
+        aiDepthScore: params.aiDepthScore ?? null,
+      })
+      .returning();
+
+    if (params.userId) {
+      await db
+        .insert(ratings)
+        .values({
+          userId: params.userId,
+          movieId: params.movieId,
+          rating: params.rating,
+        })
+        .onConflictDoUpdate({
+          target: [ratings.userId, ratings.movieId],
+          set: { rating: params.rating, ratedAt: new Date() },
+        });
+    }
+
+    return {
+      found: true,
+      review: mapReviewRow(
+        {
+          ...inserted,
+          movieTitle: film.title,
+          movieYear: film.releaseYear,
+          movieDirector: film.director,
+        },
+        new Set<number>(),
+        params.userId,
+        false
+      ),
+    };
+  } catch (err) {
+    wrapDbError('Review creation failed', err);
+  }
+}
+
+export async function toggleReviewLikePg(
+  reviewId: number,
+  voterKey: string
+): Promise<{ found: boolean; liked?: boolean; likes_count?: number }> {
+  try {
+    await ensureSeededPg();
+    const [existingReview] = await db
+      .select({ id: reviews.id, likesCount: reviews.likesCount })
+      .from(reviews)
+      .where(eq(reviews.id, reviewId))
+      .limit(1);
+
+    if (!existingReview) return { found: false };
+
+    const [existingLike] = await db
+      .select()
+      .from(reviewLikes)
+      .where(
+        and(
+          eq(reviewLikes.reviewId, reviewId),
+          eq(reviewLikes.voterKey, voterKey)
+        )
+      )
+      .limit(1);
+
+    let liked = false;
+    let nextLikes = existingReview.likesCount;
+
+    if (existingLike) {
+      await db
+        .delete(reviewLikes)
+        .where(
+          and(
+            eq(reviewLikes.reviewId, reviewId),
+            eq(reviewLikes.voterKey, voterKey)
+          )
+        );
+      nextLikes = Math.max(0, existingReview.likesCount - 1);
+      liked = false;
+    } else {
+      await db.insert(reviewLikes).values({ reviewId, voterKey });
+      nextLikes = existingReview.likesCount + 1;
+      liked = true;
+    }
+
+    await db
+      .update(reviews)
+      .set({ likesCount: nextLikes })
+      .where(eq(reviews.id, reviewId));
+
+    return { found: true, liked, likes_count: nextLikes };
+  } catch (err) {
+    wrapDbError('Review like toggle failed', err);
+  }
+}
+
+export async function approveReviewByAdminPg(
+  reviewId: number
+): Promise<boolean> {
+  try {
+    const updated = await db
+      .update(reviews)
+      .set({
+        aiFlagged: false,
+        aiModerationStatus: 'approved',
+        updatedAt: new Date(),
+      })
+      .where(eq(reviews.id, reviewId))
+      .returning({ id: reviews.id });
+    return updated.length > 0;
+  } catch (err) {
+    wrapDbError('Admin review approval failed', err);
+  }
+}
+
+export async function deleteReviewPg(
+  reviewId: number,
+  actorUserId: number,
+  actorIsAdmin: boolean
+): Promise<{ deleted: boolean; reason?: string }> {
+  try {
+    const [rev] = await db
+      .select({ id: reviews.id, userId: reviews.userId })
+      .from(reviews)
+      .where(eq(reviews.id, reviewId))
+      .limit(1);
+
+    if (!rev) return { deleted: false, reason: 'Review not found.' };
+    if (!actorIsAdmin && rev.userId !== actorUserId) {
+      return {
+        deleted: false,
+        reason: 'You may only delete reviews that you authored.',
+      };
+    }
+
+    await db.delete(reviews).where(eq(reviews.id, reviewId));
+    return { deleted: true };
+  } catch (err) {
+    wrapDbError('Review deletion failed', err);
+  }
+}
+
+export async function getCachedFilmLiveBriefPg(
+  movieId: number
+): Promise<LiveFilmBrief | null> {
+  try {
+    const [row] = await db
+      .select()
+      .from(filmLiveBriefs)
+      .where(eq(filmLiveBriefs.movieId, movieId))
+      .limit(1);
+    if (!row) return null;
+    let sources: GroundingSource[] = [];
+    try {
+      const parsed = JSON.parse(row.sourcesJson);
+      if (Array.isArray(parsed)) sources = parsed;
+    } catch {
+      sources = [];
+    }
+    return {
+      movie_id: row.movieId,
+      brief_text: row.briefText,
+      sources,
+      updated_at: row.updatedAt.toISOString(),
+      cached: true,
+    };
+  } catch (err) {
+    wrapDbError('Cached live brief lookup failed', err);
+  }
+}
+
+export async function saveFilmLiveBriefPg(
+  movieId: number,
+  briefText: string,
+  sources: GroundingSource[]
+): Promise<LiveFilmBrief> {
+  try {
+    const now = new Date();
+    const sourcesJson = JSON.stringify(sources);
+    await db
+      .insert(filmLiveBriefs)
+      .values({
+        movieId,
+        briefText,
+        sourcesJson,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: filmLiveBriefs.movieId,
+        set: { briefText, sourcesJson, updatedAt: now },
+      });
+
+    return {
+      movie_id: movieId,
+      brief_text: briefText,
+      sources,
+      updated_at: now.toISOString(),
+      cached: false,
+    };
+  } catch (err) {
+    wrapDbError('Save live brief failed', err);
   }
 }
 
 export async function getMovieDetailPg(
-  id: number,
-  userId: number | null
+  movieId: number,
+  userId: number | null,
+  voterKey: string | null = null,
+  viewerIsAdmin = false
 ): Promise<MovieDetail | null> {
   try {
-    await ensureCatalogSeeded();
-    const rows = await db
+    await ensureSeededPg();
+    const [row] = await db
       .select()
       .from(movies)
-      .where(eq(movies.id, id))
+      .where(eq(movies.id, movieId))
       .limit(1);
+    if (!row) return null;
 
-    if (!rows[0]) return null;
+    const [hydratedMovie] = await hydrateMovies([row], userId);
 
-    const [movie] = await hydratePgMovies(rows, userId);
-
-    const [stats] = await db
+    const [statsRow] = await db
       .select({
-        avgRating: sql<string | null>`AVG(${ratings.rating})`,
+        avgRating: sql<number | null>`AVG(${ratings.rating})::double precision`,
         cnt: count(),
       })
       .from(ratings)
-      .where(eq(ratings.movieId, id));
+      .where(eq(ratings.movieId, movieId));
 
-    let related: Movie[] = [];
-    if (movie.genreIds.length > 0) {
-      const relatedLinks = await db
+    let relatedRows: Array<typeof movies.$inferSelect> = [];
+    if (hydratedMovie.genreIds.length > 0) {
+      const linkedIds = await db
         .selectDistinct({ movieId: movieGenres.movieId })
         .from(movieGenres)
-        .where(
-          and(
-            inArray(movieGenres.genreId, movie.genreIds),
-            ne(movieGenres.movieId, id)
-          )
-        );
-      const relatedIds = relatedLinks.map((r) => r.movieId);
-      if (relatedIds.length > 0) {
-        const relatedRows = await db
+        .where(inArray(movieGenres.genreId, hydratedMovie.genreIds));
+      const candidateIds = linkedIds
+        .map((l) => l.movieId)
+        .filter((id) => id !== movieId);
+      if (candidateIds.length > 0) {
+        relatedRows = await db
           .select()
           .from(movies)
-          .where(inArray(movies.id, relatedIds))
-          .orderBy(desc(movies.popularity), desc(movies.voteAvg))
+          .where(inArray(movies.id, candidateIds))
+          .orderBy(desc(movies.voteAvg), desc(movies.popularity))
           .limit(6);
-        related = await hydratePgMovies(relatedRows, userId);
       }
     }
 
-    const avgNumeric = stats?.avgRating !== null ? Number(stats.avgRating) : null;
+    const [related, movieReviews] = await Promise.all([
+      hydrateMovies(relatedRows, userId),
+      listReviewsPg({
+        movieId,
+        sort: 'popular',
+        limit: 40,
+        viewerUserId: userId,
+        viewerIsAdmin,
+        voterKey,
+      }),
+    ]);
 
     return {
-      ...movie,
+      ...hydratedMovie,
       community_avg:
-        avgNumeric !== null && !Number.isNaN(avgNumeric)
-          ? Math.round(avgNumeric * 10) / 10
+        statsRow && statsRow.avgRating !== null
+          ? Number(Number(statsRow.avgRating).toFixed(2))
           : null,
-      community_count: Number(stats?.cnt ?? 0),
+      community_count: statsRow?.cnt ?? 0,
       related,
+      reviews: movieReviews,
     };
-  } catch (error) {
-    wrapDbError('Movie detail query failed', error);
+  } catch (err) {
+    wrapDbError('Movie detail query failed', err);
   }
 }
 
@@ -742,179 +1390,146 @@ export async function upsertRatingPg(
   userId: number,
   movieId: number,
   rating: number
-): Promise<{ found: boolean; ratingsCount: number }> {
+): Promise<{
+  found: boolean;
+  community_avg?: number | null;
+  community_count?: number;
+}> {
   try {
-    await ensureCatalogSeeded();
-    const exists = await db
+    await ensureSeededPg();
+    const [exists] = await db
       .select({ id: movies.id })
       .from(movies)
       .where(eq(movies.id, movieId))
       .limit(1);
-
-    if (!exists[0]) {
-      return { found: false, ratingsCount: 0 };
-    }
+    if (!exists) return { found: false };
 
     await db
       .insert(ratings)
-      .values({
-        userId,
-        movieId,
-        rating,
-        ratedAt: new Date(),
-      })
+      .values({ userId, movieId, rating })
       .onConflictDoUpdate({
         target: [ratings.userId, ratings.movieId],
-        set: {
-          rating,
-          ratedAt: new Date(),
-        },
+        set: { rating, ratedAt: new Date() },
       });
 
-    const ratingsCount = await getRatingsCountForUser(userId);
-    return { found: true, ratingsCount };
-  } catch (error) {
-    wrapDbError('Rating save failed', error);
+    const [stats] = await db
+      .select({
+        avgRating: sql<number | null>`AVG(${ratings.rating})::double precision`,
+        cnt: count(),
+      })
+      .from(ratings)
+      .where(eq(ratings.movieId, movieId));
+
+    return {
+      found: true,
+      community_avg:
+        stats && stats.avgRating !== null
+          ? Number(Number(stats.avgRating).toFixed(2))
+          : null,
+      community_count: stats?.cnt ?? 0,
+    };
+  } catch (err) {
+    wrapDbError('Rating upsert failed', err);
   }
 }
 
 export async function deleteRatingPg(
   userId: number,
   movieId: number
-): Promise<number> {
+): Promise<void> {
   try {
     await db
       .delete(ratings)
       .where(and(eq(ratings.userId, userId), eq(ratings.movieId, movieId)));
-    return getRatingsCountForUser(userId);
-  } catch (error) {
-    wrapDbError('Rating removal failed', error);
+  } catch (err) {
+    wrapDbError('Rating delete failed', err);
   }
 }
 
 export async function getUserRatingsPg(userId: number) {
   try {
-    await ensureCatalogSeeded();
-    const joined = await db
+    await ensureSeededPg();
+    const rows = await db
       .select({
-        movie: movies,
         rating: ratings.rating,
         ratedAt: ratings.ratedAt,
+        movie: movies,
       })
       .from(ratings)
-      .innerJoin(movies, eq(movies.id, ratings.movieId))
+      .innerJoin(movies, eq(ratings.movieId, movies.id))
       .where(eq(ratings.userId, userId))
-      .orderBy(desc(ratings.ratedAt), asc(movies.title));
+      .orderBy(desc(ratings.ratedAt));
 
-    const hydrated = await hydratePgMovies(
-      joined.map((j) => j.movie),
+    const hydrated = await hydrateMovies(
+      rows.map((r) => r.movie),
       userId
     );
+    const byId = new Map(hydrated.map((m) => [m.id, m]));
 
-    return hydrated.map((movie, idx) => ({
-      movie_id: movie.id,
-      rating: joined[idx].rating,
-      rated_at: joined[idx].ratedAt.toISOString(),
-      movie,
+    return rows.map((r) => ({
+      movie_id: r.movie.id,
+      rating: r.rating,
+      rated_at: r.ratedAt.toISOString(),
+      movie: byId.get(r.movie.id)!,
     }));
-  } catch (error) {
-    wrapDbError('User ratings query failed', error);
+  } catch (err) {
+    wrapDbError('User ratings query failed', err);
   }
 }
 
 export async function getRecommendationsDataPg(userId: number | null) {
   try {
-    await ensureCatalogSeeded();
-    const allGenres = await db
-      .select({
-        id: genres.id,
-        tmdb_id: genres.tmdbId,
-        name: genres.name,
-      })
-      .from(genres)
-      .orderBy(asc(genres.name));
-
-    const [meanRow] = await db
-      .select({ globalMean: sql<string | null>`AVG(${movies.voteAvg})` })
-      .from(movies);
-    const globalMean =
-      meanRow?.globalMean !== null ? Number(meanRow.globalMean) : 7.8;
-
-    if (!userId) {
-      const rows = await db
+    await ensureSeededPg();
+    const [allMovieRows, allGenresList, userRatingRows] = await Promise.all([
+      db
         .select()
         .from(movies)
-        .orderBy(desc(movies.popularity))
-        .limit(500);
-      const candidates = await hydratePgMovies(rows, null);
-      return {
-        candidates,
-        ratedMovies: [],
-        globalMean,
-        genres: allGenres,
-        authenticated: false,
-      };
-    }
+        .orderBy(desc(movies.popularity), desc(movies.voteAvg)),
+      db.select().from(genres).orderBy(asc(genres.name)),
+      userId
+        ? db
+            .select({ movieId: ratings.movieId, rating: ratings.rating })
+            .from(ratings)
+            .where(eq(ratings.userId, userId))
+        : Promise.resolve([]),
+    ]);
 
-    const userRatedRows = await db
-      .select({
-        movieId: ratings.movieId,
-        rating: ratings.rating,
+    const hydrated = await hydrateMovies(allMovieRows, userId);
+    const byId = new Map(hydrated.map((m) => [m.id, m]));
+
+    const ratedMovies = userRatingRows
+      .map((r) => {
+        const m = byId.get(r.movieId);
+        if (!m) return null;
+        return {
+          movie_id: r.movieId,
+          rating: r.rating,
+          genreIds: m.genreIds,
+        };
       })
-      .from(ratings)
-      .where(eq(ratings.userId, userId));
+      .filter(
+        (x): x is { movie_id: number; rating: number; genreIds: number[] } =>
+          x !== null
+      );
 
-    const ratedIds = userRatedRows.map((r) => r.movieId);
-
-    const candidateRows = await db
-      .select()
-      .from(movies)
-      .where(
-        ratedIds.length > 0
-          ? sql`${movies.id} NOT IN (${sql.join(
-              ratedIds.map((id) => sql`${id}`),
-              sql`, `
-            )})`
-          : undefined
-      )
-      .orderBy(desc(movies.popularity))
-      .limit(500);
-
-    const candidates = await hydratePgMovies(candidateRows, userId);
-
-    const ratedGenreLinks =
-      ratedIds.length > 0
-        ? await db
-            .select({
-              movieId: movieGenres.movieId,
-              genreId: movieGenres.genreId,
-            })
-            .from(movieGenres)
-            .where(inArray(movieGenres.movieId, ratedIds))
-        : [];
-
-    const genreIdsByMovie = new Map<number, number[]>();
-    for (const link of ratedGenreLinks) {
-      const arr = genreIdsByMovie.get(link.movieId) ?? [];
-      arr.push(link.genreId);
-      genreIdsByMovie.set(link.movieId, arr);
-    }
-
-    const ratedMovies = userRatedRows.map((r) => ({
-      movie_id: r.movieId,
-      rating: r.rating,
-      genreIds: genreIdsByMovie.get(r.movieId) ?? [],
-    }));
+    const avgAll =
+      hydrated.length > 0
+        ? hydrated.reduce((acc, m) => acc + m.vote_avg, 0) / hydrated.length
+        : 7.8;
 
     return {
-      candidates,
+      candidates: hydrated,
       ratedMovies,
-      globalMean,
-      genres: allGenres,
-      authenticated: true,
+      globalMean: Number(avgAll.toFixed(2)),
+      genres: allGenresList.map((g) => ({
+        id: g.id,
+        tmdb_id: g.tmdbId,
+        name: g.name,
+      })),
+      authenticated: Boolean(userId),
     };
-  } catch (error) {
-    wrapDbError('Recommendations query failed', error);
+  } catch (err) {
+    wrapDbError('Recommendations data query failed', err);
   }
 }
 
@@ -927,37 +1542,35 @@ export async function getChatHistoryPg(
       .from(chatMessages)
       .where(eq(chatMessages.userId, userId))
       .orderBy(asc(chatMessages.id))
-      .limit(50);
+      .limit(60);
 
     return rows.map((row) => {
       let sources: GroundingSource[] = [];
       if (row.sourcesJson) {
         try {
           const parsed = JSON.parse(row.sourcesJson);
-          if (Array.isArray(parsed)) {
-            sources = parsed;
-          }
+          if (Array.isArray(parsed)) sources = parsed;
         } catch {
           sources = [];
         }
       }
       return {
         id: String(row.id),
-        role: row.role === 'model' ? 'model' : 'user',
+        role: row.role === 'user' ? 'user' : 'model',
         content: row.content,
         sources,
         createdAt: row.createdAt.toISOString(),
       };
     });
-  } catch (error) {
-    wrapDbError('Chat history query failed', error);
+  } catch (err) {
+    wrapDbError('Chat history query failed', err);
   }
 }
 
 export async function saveChatExchangePg(
   userId: number,
   userMessage: string,
-  assistantReply: string,
+  modelReply: string,
   sources: GroundingSource[]
 ): Promise<void> {
   try {
@@ -971,59 +1584,49 @@ export async function saveChatExchangePg(
       {
         userId,
         role: 'model',
-        content: assistantReply,
+        content: modelReply,
         sourcesJson: sources.length > 0 ? JSON.stringify(sources) : null,
       },
     ]);
-  } catch (error) {
-    wrapDbError('Chat persistence failed', error);
+  } catch (err) {
+    wrapDbError('Chat exchange save failed', err);
   }
 }
 
 export async function clearChatHistoryPg(userId: number): Promise<void> {
   try {
     await db.delete(chatMessages).where(eq(chatMessages.userId, userId));
-  } catch (error) {
-    wrapDbError('Chat history deletion failed', error);
+  } catch (err) {
+    wrapDbError('Clear chat history failed', err);
   }
 }
 
 export async function getExportDataPg(user: UserAccount) {
   try {
-    const userRatings = await db
-      .select({
-        movie_id: ratings.movieId,
-        title: movies.title,
-        release_year: movies.releaseYear,
-        director: movies.director,
-        rating: ratings.rating,
-        rated_at: ratings.ratedAt,
-      })
-      .from(ratings)
-      .innerJoin(movies, eq(movies.id, ratings.movieId))
-      .where(eq(ratings.userId, user.id))
-      .orderBy(desc(ratings.ratedAt));
-
-    const conciergeHistory = await getChatHistoryPg(user.id);
-
+    const [userRatings, userChats] = await Promise.all([
+      getUserRatingsPg(user.id),
+      getChatHistoryPg(user.id),
+    ]);
     return {
-      service: 'watchlistd',
       exported_at: new Date().toISOString(),
       account: {
-        id: user.id,
         email: user.email,
         display_name: user.display_name,
-        email_verified_at: user.email_verified_at,
         created_at: user.created_at,
+        auth_provider: user.auth_provider,
       },
       ratings: userRatings.map((r) => ({
-        ...r,
-        rated_at: r.rated_at.toISOString(),
+        movie_id: r.movie_id,
+        title: r.movie.title,
+        director: r.movie.director,
+        release_year: r.movie.release_year,
+        rating: r.rating,
+        rated_at: r.rated_at,
       })),
-      concierge_history: conciergeHistory,
+      concierge_history: userChats,
     };
-  } catch (error) {
-    wrapDbError('Personal data export failed', error);
+  } catch (err) {
+    wrapDbError('Personal data export failed', err);
   }
 }
 
@@ -1032,20 +1635,17 @@ export async function deleteUserAccountPg(
   email: string
 ): Promise<void> {
   try {
-    await db.transaction(async (tx) => {
-      await tx.delete(ratings).where(eq(ratings.userId, userId));
-      await tx.delete(chatMessages).where(eq(chatMessages.userId, userId));
-      await tx.delete(sessions).where(eq(sessions.userId, userId));
-      await tx.delete(passwordResets).where(eq(passwordResets.userId, userId));
-      await tx
-        .delete(loginAttempts)
-        .where(eq(loginAttempts.email, email.toLowerCase()));
-      await tx.delete(users).where(eq(users.id, userId));
-    });
-  } catch (error) {
-    wrapDbError('Account deletion failed', error);
+    await db.delete(sessions).where(eq(sessions.userId, userId));
+    await db.delete(loginAttempts).where(eq(loginAttempts.email, email));
+    await db.delete(users).where(eq(users.id, userId));
+  } catch (err) {
+    wrapDbError('User account deletion failed', err);
   }
 }
+
+// -----------------------------------------------------------------------------
+// Administrator Repository Functions
+// -----------------------------------------------------------------------------
 
 export async function hasAnyAdminUserPg(): Promise<boolean> {
   try {
@@ -1054,222 +1654,210 @@ export async function hasAnyAdminUserPg(): Promise<boolean> {
       .from(users)
       .where(and(eq(users.role, 'admin'), isNull(users.deletedAt)));
     return total > 0;
-  } catch (error) {
-    wrapDbError('Admin existence check failed', error);
-  }
-}
-
-export async function findAdminUserByEmailPg(email: string): Promise<{
-  user: UserAccount;
-  passwordHash: string | null;
-} | null> {
-  try {
-    const normalized = email.trim().toLowerCase();
-    const rows = await db
-      .select()
-      .from(users)
-      .where(
-        and(
-          eq(users.email, normalized),
-          eq(users.role, 'admin'),
-          isNull(users.deletedAt)
-        )
-      )
-      .limit(1);
-    if (rows.length === 0) return null;
-    const row = rows[0];
-    const ratingsCount = await getRatingsCountForUser(row.id);
-    return {
-      user: formatUserAccount(row, ratingsCount),
-      passwordHash: row.passwordHash,
-    };
-  } catch (error) {
-    wrapDbError('Admin lookup failed', error);
+  } catch (err) {
+    wrapDbError('Admin existence check failed', err);
   }
 }
 
 export async function bootstrapAdminUserPg(
-  email: string,
+  username: string,
   passwordHash: string
 ): Promise<UserAccount | null> {
   try {
-    const normalized = email.trim().toLowerCase();
-    return await db.transaction(async (tx) => {
-      const [{ existingAdmins }] = await tx
-        .select({ existingAdmins: count() })
-        .from(users)
-        .where(and(eq(users.role, 'admin'), isNull(users.deletedAt)));
+    if (await hasAnyAdminUserPg()) return null;
+    const clean = username.trim().toLowerCase();
+    const [existing] = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, clean))
+      .limit(1);
 
-      if (existingAdmins > 0) {
-        return null;
-      }
-
-      const [inserted] = await tx
+    let saved: typeof users.$inferSelect;
+    if (existing) {
+      const [updated] = await db
+        .update(users)
+        .set({
+          role: 'admin',
+          passwordHash,
+          displayName: 'Archive Administrator',
+          emailVerifiedAt: new Date(),
+          deletedAt: null,
+        })
+        .where(eq(users.id, existing.id))
+        .returning();
+      saved = updated;
+    } else {
+      const [created] = await db
         .insert(users)
         .values({
-          email: normalized,
+          email: clean,
           displayName: 'Archive Administrator',
           role: 'admin',
           passwordHash,
           emailVerifiedAt: new Date(),
         })
-        .onConflictDoUpdate({
-          target: users.email,
-          set: {
-            role: 'admin',
-            passwordHash,
-            deletedAt: null,
-            emailVerifiedAt: new Date(),
-          },
-        })
         .returning();
+      saved = created;
+    }
+    return toUserAccount(saved, 0);
+  } catch (err) {
+    wrapDbError('Admin bootstrap failed', err);
+  }
+}
 
-      return formatUserAccount(inserted, 0);
-    });
-  } catch (error) {
-    wrapDbError('Admin bootstrap failed', error);
+export async function findAdminUserByEmailPg(username: string): Promise<{
+  user: UserAccount;
+  passwordHash: string | null;
+} | null> {
+  try {
+    const [row] = await db
+      .select()
+      .from(users)
+      .where(
+        and(
+          eq(users.email, username.trim().toLowerCase()),
+          eq(users.role, 'admin'),
+          isNull(users.deletedAt)
+        )
+      )
+      .limit(1);
+    if (!row) return null;
+    const rCount = await getRatingsCountForUser(row.id);
+    return {
+      user: toUserAccount(row, rCount),
+      passwordHash: row.passwordHash,
+    };
+  } catch (err) {
+    wrapDbError('Admin lookup failed', err);
   }
 }
 
 export async function ensureEnvAdminUserPg(
-  email: string
+  username: string
 ): Promise<UserAccount> {
   try {
-    const normalized = email.trim().toLowerCase();
-    const [row] = await db
+    const clean = username.trim().toLowerCase();
+    const [existing] = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, clean))
+      .limit(1);
+    if (existing) {
+      const [updated] = await db
+        .update(users)
+        .set({ role: 'admin', deletedAt: null })
+        .where(eq(users.id, existing.id))
+        .returning();
+      const rCount = await getRatingsCountForUser(updated.id);
+      return toUserAccount(updated, rCount);
+    }
+
+    const [created] = await db
       .insert(users)
       .values({
-        email: normalized,
+        email: clean,
         displayName: 'Archive Administrator',
         role: 'admin',
-        passwordHash: null,
         emailVerifiedAt: new Date(),
       })
-      .onConflictDoUpdate({
-        target: users.email,
-        set: {
-          role: 'admin',
-          deletedAt: null,
-          emailVerifiedAt: sql`COALESCE(${users.emailVerifiedAt}, NOW())`,
-        },
-      })
       .returning();
-    const ratingsCount = await getRatingsCountForUser(row.id);
-    return formatUserAccount(row, ratingsCount);
-  } catch (error) {
-    wrapDbError('Env admin resolution failed', error);
+    return toUserAccount(created, 0);
+  } catch (err) {
+    wrapDbError('Env admin provisioning failed', err);
   }
 }
 
 export async function updateAdminPasswordPg(
-  userId: number,
+  adminUserId: number,
   newPasswordHash: string
 ): Promise<void> {
   try {
-    await db.transaction(async (tx) => {
-      await tx
-        .update(users)
-        .set({ passwordHash: newPasswordHash })
-        .where(and(eq(users.id, userId), eq(users.role, 'admin')));
-      await tx.delete(sessions).where(eq(sessions.userId, userId));
-    });
-  } catch (error) {
-    wrapDbError('Admin password rotation failed', error);
+    await db
+      .update(users)
+      .set({ passwordHash: newPasswordHash })
+      .where(eq(users.id, adminUserId));
+    await db.delete(sessions).where(eq(sessions.userId, adminUserId));
+  } catch (err) {
+    wrapDbError('Admin password rotation failed', err);
   }
 }
 
 export async function getAdminOverviewPg(): Promise<AdminOverviewResponse> {
   try {
-    await ensureCatalogSeeded();
-
-    const [[movieStats], [genreStats], [userStats], [ratingStats], [chatStats]] =
-      await Promise.all([
-        db
-          .select({
-            total: count(),
-            directors: sql<number>`COUNT(DISTINCT ${movies.director})::int`,
-          })
-          .from(movies),
-        db.select({ total: count() }).from(genres),
-        db
-          .select({ total: count() })
-          .from(users)
-          .where(isNull(users.deletedAt)),
-        db
-          .select({
-            total: count(),
-            avg: sql<number | null>`ROUND(AVG(${ratings.rating})::numeric, 2)::float`,
-          })
-          .from(ratings),
-        db.select({ total: count() }).from(chatMessages),
-      ]);
-
-    const genreRows = await db
-      .select({
-        id: genres.id,
-        tmdb_id: genres.tmdbId,
-        name: genres.name,
-      })
-      .from(genres)
-      .orderBy(asc(genres.name));
-
-    const genreCountRows = await db
-      .select({
-        id: genres.id,
-        name: genres.name,
-        total: count(movieGenres.movieId),
-      })
-      .from(genres)
-      .leftJoin(movieGenres, eq(genres.id, movieGenres.genreId))
-      .groupBy(genres.id, genres.name)
-      .orderBy(desc(count(movieGenres.movieId)), asc(genres.name));
-
-    const recentRatingRows = await db
-      .select({
-        userId: ratings.userId,
-        userEmail: users.email,
-        userDisplayName: users.displayName,
-        movieId: ratings.movieId,
-        movieTitle: movies.title,
-        movieYear: movies.releaseYear,
-        rating: ratings.rating,
-        ratedAt: ratings.ratedAt,
-      })
-      .from(ratings)
-      .innerJoin(users, eq(ratings.userId, users.id))
-      .innerJoin(movies, eq(ratings.movieId, movies.id))
-      .orderBy(desc(ratings.ratedAt))
-      .limit(20);
+    await ensureSeededPg();
+    const [
+      [movieCountRow],
+      [directorCountRow],
+      [genreCountRow],
+      [userCountRow],
+      [ratingStatsRow],
+      [reviewCountRow],
+      [chatCountRow],
+      genreBreakdownRows,
+      recentRatingsList,
+      allGenresList,
+    ] = await Promise.all([
+      db.select({ cnt: count() }).from(movies),
+      db
+        .select({
+          cnt: sql<number>`COUNT(DISTINCT ${movies.director})::integer`,
+        })
+        .from(movies),
+      db.select({ cnt: count() }).from(genres),
+      db
+        .select({ cnt: count() })
+        .from(users)
+        .where(isNull(users.deletedAt)),
+      db
+        .select({
+          cnt: count(),
+          avgRating: sql<number | null>`AVG(${ratings.rating})::double precision`,
+        })
+        .from(ratings),
+      db.select({ cnt: count() }).from(reviews),
+      db.select({ cnt: count() }).from(chatMessages),
+      db
+        .select({
+          id: genres.id,
+          name: genres.name,
+          cnt: count(movieGenres.movieId),
+        })
+        .from(genres)
+        .leftJoin(movieGenres, eq(genres.id, movieGenres.genreId))
+        .groupBy(genres.id, genres.name)
+        .orderBy(desc(count(movieGenres.movieId)), asc(genres.name)),
+      listAdminRatingsPg(15),
+      db.select().from(genres).orderBy(asc(genres.name)),
+    ]);
 
     return {
       metrics: {
-        moviesCount: movieStats?.total ?? 0,
-        directorsCount: movieStats?.directors ?? 0,
-        genresCount: genreStats?.total ?? 0,
-        usersCount: userStats?.total ?? 0,
-        ratingsCount: ratingStats?.total ?? 0,
-        chatMessagesCount: chatStats?.total ?? 0,
-        averageRating: ratingStats?.avg ?? null,
+        moviesCount: movieCountRow?.cnt ?? 0,
+        directorsCount: directorCountRow?.cnt ?? 0,
+        genresCount: genreCountRow?.cnt ?? 0,
+        usersCount: userCountRow?.cnt ?? 0,
+        ratingsCount: ratingStatsRow?.cnt ?? 0,
+        reviewsCount: reviewCountRow?.cnt ?? 0,
+        chatMessagesCount: chatCountRow?.cnt ?? 0,
+        averageRating:
+          ratingStatsRow && ratingStatsRow.avgRating !== null
+            ? Number(Number(ratingStatsRow.avgRating).toFixed(2))
+            : null,
       },
-      genreBreakdown: genreCountRows.map((g) => ({
+      genreBreakdown: genreBreakdownRows.map((g) => ({
         id: g.id,
         name: g.name,
-        count: g.total,
+        count: g.cnt,
       })),
-      recentRatings: recentRatingRows.map((r) => ({
-        user_id: r.userId,
-        user_email: r.userEmail,
-        user_display_name: r.userDisplayName,
-        movie_id: r.movieId,
-        movie_title: r.movieTitle,
-        movie_year: r.movieYear,
-        rating: r.rating,
-        rated_at: r.ratedAt.toISOString(),
+      recentRatings: recentRatingsList,
+      genres: allGenresList.map((g) => ({
+        id: g.id,
+        tmdb_id: g.tmdbId,
+        name: g.name,
       })),
-      genres: genreRows,
     };
-  } catch (error) {
-    wrapDbError('Admin overview query failed', error);
+  } catch (err) {
+    wrapDbError('Admin overview query failed', err);
   }
 }
 
@@ -1277,13 +1865,7 @@ export async function listAdminUsersPg(): Promise<AdminUserRecord[]> {
   try {
     const rows = await db
       .select({
-        id: users.id,
-        email: users.email,
-        displayName: users.displayName,
-        role: users.role,
-        uid: users.uid,
-        emailVerifiedAt: users.emailVerifiedAt,
-        createdAt: users.createdAt,
+        user: users,
         ratingsCount: count(ratings.movieId),
       })
       .from(users)
@@ -1292,58 +1874,56 @@ export async function listAdminUsersPg(): Promise<AdminUserRecord[]> {
       .groupBy(users.id)
       .orderBy(desc(users.createdAt));
 
-    return rows.map((row) => ({
-      id: row.id,
-      email: row.email,
-      display_name: row.displayName,
-      role: row.role === 'admin' ? 'admin' : 'member',
-      auth_provider: row.uid ? 'google' : 'password',
-      email_verified: Boolean(row.emailVerifiedAt),
-      ratings_count: row.ratingsCount,
-      created_at: row.createdAt.toISOString(),
+    return rows.map((r) => ({
+      id: r.user.id,
+      email: r.user.email,
+      display_name: r.user.displayName,
+      role: r.user.role === 'admin' ? 'admin' : 'member',
+      auth_provider: r.user.uid ? 'google' : 'password',
+      email_verified: Boolean(r.user.emailVerifiedAt),
+      ratings_count: r.ratingsCount,
+      created_at: r.user.createdAt.toISOString(),
     }));
-  } catch (error) {
-    wrapDbError('Admin users query failed', error);
+  } catch (err) {
+    wrapDbError('Admin users list failed', err);
   }
 }
 
 export async function deleteMemberByAdminPg(
-  targetUserId: number,
-  actingAdminId: number
+  targetId: number,
+  actorId: number
 ): Promise<{ deleted: boolean; reason?: string }> {
   try {
-    if (targetUserId === actingAdminId) {
+    if (targetId === actorId) {
       return {
         deleted: false,
-        reason: 'The active administrator account cannot be removed.',
+        reason: 'You cannot delete your own administrator account.',
       };
     }
-
-    const rows = await db
+    const [target] = await db
       .select()
       .from(users)
-      .where(and(eq(users.id, targetUserId), isNull(users.deletedAt)))
+      .where(eq(users.id, targetId))
       .limit(1);
-
-    if (rows.length === 0) {
-      return { deleted: false, reason: 'Member account not found.' };
-    }
-
-    if (rows[0].role === 'admin') {
+    if (!target) return { deleted: false, reason: 'Account not found.' };
+    if (target.role === 'admin') {
       return {
         deleted: false,
-        reason: 'Administrator accounts cannot be removed from this panel.',
+        reason: 'Administrator accounts cannot be removed from this directory.',
       };
     }
 
-    await deleteUserAccountPg(rows[0].id, rows[0].email);
+    await db.delete(sessions).where(eq(sessions.userId, targetId));
+    await db.delete(users).where(eq(users.id, targetId));
     return { deleted: true };
-  } catch (error) {
-    wrapDbError('Admin member deletion failed', error);
+  } catch (err) {
+    wrapDbError('Admin user delete failed', err);
   }
 }
 
-export async function listAdminRatingsPg(): Promise<AdminRatingRecord[]> {
+export async function listAdminRatingsPg(
+  limitVal = 100
+): Promise<AdminRatingRecord[]> {
   try {
     const rows = await db
       .select({
@@ -1360,7 +1940,7 @@ export async function listAdminRatingsPg(): Promise<AdminRatingRecord[]> {
       .innerJoin(users, eq(ratings.userId, users.id))
       .innerJoin(movies, eq(ratings.movieId, movies.id))
       .orderBy(desc(ratings.ratedAt))
-      .limit(100);
+      .limit(limitVal);
 
     return rows.map((r) => ({
       user_id: r.userId,
@@ -1372,122 +1952,117 @@ export async function listAdminRatingsPg(): Promise<AdminRatingRecord[]> {
       rating: r.rating,
       rated_at: r.ratedAt.toISOString(),
     }));
-  } catch (error) {
-    wrapDbError('Admin ratings query failed', error);
+  } catch (err) {
+    wrapDbError('Admin ratings list failed', err);
   }
 }
 
 export async function deleteRatingByAdminPg(
   userId: number,
   movieId: number
-): Promise<boolean> {
+): Promise<void> {
   try {
-    const removed = await db
+    await db
       .delete(ratings)
-      .where(and(eq(ratings.userId, userId), eq(ratings.movieId, movieId)))
-      .returning({ movieId: ratings.movieId });
-    return removed.length > 0;
-  } catch (error) {
-    wrapDbError('Admin rating deletion failed', error);
+      .where(and(eq(ratings.userId, userId), eq(ratings.movieId, movieId)));
+  } catch (err) {
+    wrapDbError('Admin rating delete failed', err);
   }
 }
 
 export async function createMovieByAdminPg(
-  data: ValidatedAdminMovie
+  payload: ValidatedAdminMovie & { popularity?: number }
 ): Promise<Movie> {
   try {
-    await ensureCatalogSeeded();
-    const createdRow = await db.transaction(async (tx) => {
-      const [maxIds] = await tx
-        .select({
-          maxId: sql<number>`COALESCE(MAX(${movies.id}), 0)::int`,
-          maxTmdbId: sql<number>`COALESCE(MAX(${movies.tmdbId}), 900000)::int`,
-        })
-        .from(movies);
+    await ensureSeededPg();
+    const [maxRow] = await db
+      .select({
+        maxId: sql<number>`COALESCE(MAX(${movies.id}), 0)::integer`,
+        maxTmdb: sql<number>`COALESCE(MAX(${movies.tmdbId}), 50000)::integer`,
+      })
+      .from(movies);
 
-      const nextId = (maxIds?.maxId ?? 0) + 1;
-      const nextTmdbId = Math.max(900000, (maxIds?.maxTmdbId ?? 900000)) + 1;
+    const nextId = (maxRow?.maxId ?? 0) + 1;
+    const nextTmdbId = (maxRow?.maxTmdb ?? 50000) + 1;
 
-      const [inserted] = await tx
-        .insert(movies)
-        .values({
-          id: nextId,
-          tmdbId: nextTmdbId,
-          title: data.title,
-          releaseYear: data.release_year,
-          overview: data.overview,
-          posterPath: data.poster_path,
-          director: data.director,
-          runtimeMin: data.runtime_min,
-          country: data.country,
-          motif: data.motif,
-          paletteJson: JSON.stringify(['#102B54', '#1E4680', '#E6C690']),
-          visualNote: data.visual_note,
-          popularity: 72.0,
-          voteAvg: data.vote_avg,
-          voteCount: 1,
-        })
-        .returning();
+    const [created] = await db
+      .insert(movies)
+      .values({
+        id: nextId,
+        tmdbId: nextTmdbId,
+        title: payload.title,
+        releaseYear: payload.release_year,
+        overview: payload.overview,
+        posterPath: payload.poster_path ?? null,
+        director: payload.director,
+        runtimeMin: payload.runtime_min,
+        country: payload.country,
+        motif: payload.motif,
+        paletteJson: JSON.stringify(['#18181b', '#27272a', '#d97706']),
+        visualNote: payload.visual_note,
+        popularity: payload.popularity ?? 92,
+        voteAvg: payload.vote_avg,
+        voteCount: 250,
+      })
+      .returning();
 
-      await tx.insert(movieGenres).values(
-        data.genreIds.map((genreId) => ({
-          movieId: inserted.id,
-          genreId,
-        }))
-      );
+    for (const gId of payload.genreIds) {
+      await db
+        .insert(movieGenres)
+        .values({ movieId: nextId, genreId: gId })
+        .onConflictDoNothing();
+    }
 
-      return inserted;
-    });
-
-    const [hydrated] = await hydratePgMovies([createdRow], null);
+    const [hydrated] = await hydrateMovies([created], null);
     return hydrated;
-  } catch (error) {
-    wrapDbError('Admin movie creation failed', error);
+  } catch (err) {
+    wrapDbError('Admin movie creation failed', err);
   }
 }
 
 export async function updateMovieByAdminPg(
   movieId: number,
-  data: ValidatedAdminMovie
+  payload: ValidatedAdminMovie & { popularity?: number }
 ): Promise<Movie | null> {
   try {
-    await ensureCatalogSeeded();
-    const updatedRow = await db.transaction(async (tx) => {
-      const [updated] = await tx
-        .update(movies)
-        .set({
-          title: data.title,
-          releaseYear: data.release_year,
-          overview: data.overview,
-          posterPath: data.poster_path,
-          director: data.director,
-          runtimeMin: data.runtime_min,
-          country: data.country,
-          motif: data.motif,
-          visualNote: data.visual_note,
-          voteAvg: data.vote_avg,
-        })
-        .where(eq(movies.id, movieId))
-        .returning();
+    await ensureSeededPg();
+    const [existing] = await db
+      .select()
+      .from(movies)
+      .where(eq(movies.id, movieId))
+      .limit(1);
+    if (!existing) return null;
 
-      if (!updated) return null;
+    const [updated] = await db
+      .update(movies)
+      .set({
+        title: payload.title,
+        director: payload.director,
+        releaseYear: payload.release_year,
+        runtimeMin: payload.runtime_min,
+        country: payload.country,
+        overview: payload.overview,
+        visualNote: payload.visual_note,
+        posterPath: payload.poster_path ?? null,
+        motif: payload.motif,
+        voteAvg: payload.vote_avg,
+        popularity: payload.popularity ?? existing.popularity,
+      })
+      .where(eq(movies.id, movieId))
+      .returning();
 
-      await tx.delete(movieGenres).where(eq(movieGenres.movieId, movieId));
-      await tx.insert(movieGenres).values(
-        data.genreIds.map((genreId) => ({
-          movieId,
-          genreId,
-        }))
-      );
+    await db.delete(movieGenres).where(eq(movieGenres.movieId, movieId));
+    for (const gId of payload.genreIds) {
+      await db
+        .insert(movieGenres)
+        .values({ movieId, genreId: gId })
+        .onConflictDoNothing();
+    }
 
-      return updated;
-    });
-
-    if (!updatedRow) return null;
-    const [hydrated] = await hydratePgMovies([updatedRow], null);
+    const [hydrated] = await hydrateMovies([updated], null);
     return hydrated;
-  } catch (error) {
-    wrapDbError('Admin movie update failed', error);
+  } catch (err) {
+    wrapDbError('Admin movie update failed', err);
   }
 }
 
@@ -1498,8 +2073,7 @@ export async function deleteMovieByAdminPg(movieId: number): Promise<boolean> {
       .where(eq(movies.id, movieId))
       .returning({ id: movies.id });
     return deleted.length > 0;
-  } catch (error) {
-    wrapDbError('Admin movie deletion failed', error);
+  } catch (err) {
+    wrapDbError('Admin movie delete failed', err);
   }
 }
-

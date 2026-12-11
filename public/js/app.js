@@ -1,17 +1,19 @@
 /**
  * watchlistd — Pure Vanilla JS Application Entry Point & Hash Router
+ * (Admin console has been decoupled into its own separate standalone web app.)
  */
 import { api } from './api.js';
 import { clear, el } from './dom.js';
+import { initFirebaseAuth } from './firebase-auth.js';
 import { CINEMA_REFLECTIONS } from './quotes.js';
 import { setAuthSession, setConciergeOpen, setTheme, state, subscribe, toggleTheme } from './state.js';
-import { mountAdminView } from './views/admin.js';
 import { mountAuthView } from './views/auth.js';
 import { mountCatalogueView } from './views/catalogue.js';
 import { initConciergeDrawer } from './views/concierge.js';
 import { mountDetailView } from './views/detail.js';
 import { mountRatingsView } from './views/ratings.js';
 import { mountRecommendationsView } from './views/recommendations.js';
+import { mountReviewsView } from './views/reviews.js';
 
 let unmountCurrentView = null;
 let footerQuoteIdx = 0;
@@ -87,9 +89,9 @@ function renderHeader() {
   const route = getCurrentRoute();
   const navItems = [
     { hash: '#/', label: 'Films', active: route === '#/' || route.startsWith('#/film/') },
+    { hash: '#/reviews', label: 'Reviews', active: route.startsWith('#/reviews') },
     { hash: '#/recommendations', label: 'For You', active: route.startsWith('#/recommendations') },
     { hash: '#/ratings', label: 'My Ratings', active: route.startsWith('#/ratings') },
-    { hash: '#/admin', label: 'Admin', active: route.startsWith('#/admin') },
   ];
 
   clear(header);
@@ -106,7 +108,7 @@ function renderHeader() {
       el('span', { className: 'brand-wordmark', text: 'watchlistd' }),
     ]),
 
-    // Zone 2: Center Navigation
+    // Zone 2: Center Navigation (4 clean links, no Admin)
     el('nav', { className: 'nav-center', 'aria-label': 'Primary navigation' }, navItems.map((item) =>
       el('a', {
         href: item.hash,
@@ -194,14 +196,14 @@ function renderRoute() {
   if (route.startsWith('#/film/')) {
     const id = Number(route.slice('#/film/'.length));
     unmountCurrentView = mountDetailView(main, id, navigate) || null;
+  } else if (route.startsWith('#/reviews')) {
+    unmountCurrentView = mountReviewsView(main, navigate) || null;
   } else if (route.startsWith('#/recommendations')) {
     unmountCurrentView = mountRecommendationsView(main, navigate) || null;
   } else if (route.startsWith('#/ratings')) {
     unmountCurrentView = mountRatingsView(main, navigate) || null;
   } else if (route.startsWith('#/auth')) {
     unmountCurrentView = mountAuthView(main, navigate) || null;
-  } else if (route.startsWith('#/admin')) {
-    unmountCurrentView = mountAdminView(main, navigate) || null;
   } else {
     unmountCurrentView = mountCatalogueView(main, navigate) || null;
   }
@@ -221,15 +223,26 @@ async function bootstrap() {
 
   window.addEventListener('hashchange', renderRoute);
 
-  // Support deep links using path URLs (e.g. /admin -> #/admin)
   if (!window.location.hash && window.location.pathname && window.location.pathname !== '/') {
     const p = window.location.pathname.replace(/^\/+/, '');
-    if (['admin', 'recommendations', 'ratings', 'auth'].includes(p) || p.startsWith('film/')) {
+    if (['reviews', 'recommendations', 'ratings', 'auth'].includes(p) || p.startsWith('film/')) {
       window.history.replaceState(null, '', `/#/${p}`);
     }
   }
 
   try {
+    await initFirebaseAuth(async (fbUser) => {
+      if (fbUser) {
+        try {
+          const session = await api.getMe();
+          if (session?.user) {
+            setAuthSession({ user: session.user, csrfToken: session.csrfToken });
+          }
+        } catch {
+          // ignore transient sync error
+        }
+      }
+    });
     const session = await api.getMe();
     if (session?.user) {
       setAuthSession({ user: session.user, csrfToken: session.csrfToken });
