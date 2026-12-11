@@ -3,6 +3,7 @@
   "appId": "1:515714400098:web:cfe2140370b1160bfdf63b",
   "apiKey": "AIzaSyBTwKyBRvNzaYDZs4w9K-nJQbdB06zg_gQ",
   "authDomain": "nifty-inkwell-hc43l.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-watchlistd-9c679784-9f2e-42fe-b40a-8fa4967bee8f",
   "storageBucket": "nifty-inkwell-hc43l.firebasestorage.app",
   "messagingSenderId": "515714400098",
   "measurementId": "",

@@ -25,6 +25,18 @@ test('detectBasePathFromLocation identifies root vs XAMPP subfolder deployments'
     detectBasePathFromLocation('/watchlistd/recommendations'),
     '/watchlistd'
   );
+  assert.equal(
+    detectBasePathFromLocation('/watchlistd/xampp-htdocs'),
+    '/watchlistd/xampp-htdocs'
+  );
+  assert.equal(
+    detectBasePathFromLocation('/watchlistd/xampp-htdocs/admin'),
+    '/watchlistd/xampp-htdocs'
+  );
+  assert.equal(
+    detectBasePathFromLocation('/watchlistd/xampp-htdocs/movie/42'),
+    '/watchlistd/xampp-htdocs'
+  );
 });
 
 test('stripBasePath, withBasePath, and resolveAssetUrl handle XAMPP subfolders cleanly', () => {

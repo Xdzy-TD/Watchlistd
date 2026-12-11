@@ -21,11 +21,12 @@ DROP TABLE IF EXISTS `users`;
 
 CREATE TABLE `users` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `firebase_uid` VARCHAR(191) NULL UNIQUE,
+  `firebase_uid` VARCHAR(190) NULL UNIQUE,
   `auth_provider` VARCHAR(32) NOT NULL DEFAULT 'password',
-  `email` VARCHAR(255) NOT NULL UNIQUE,
+  `email` VARCHAR(190) NOT NULL UNIQUE,
   `password_hash` VARCHAR(255) NOT NULL DEFAULT '',
   `display_name` VARCHAR(120) NOT NULL,
+  `role` VARCHAR(16) NOT NULL DEFAULT 'member',
   `email_verified` TINYINT(1) NOT NULL DEFAULT 0,
   `is_16_plus` TINYINT(1) NOT NULL DEFAULT 1,
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -57,8 +58,8 @@ CREATE TABLE `movies` (
   `visual_note` TEXT NOT NULL,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  INDEX `idx_movies_title` (`title`),
-  INDEX `idx_movies_director` (`director`),
+  INDEX `idx_movies_title` (`title`(190)),
+  INDEX `idx_movies_director` (`director`(180)),
   INDEX `idx_movies_year` (`release_year`),
   INDEX `idx_movies_popularity` (`popularity`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -108,8 +109,8 @@ CREATE TABLE `sessions` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE `login_attempts` (
-  `ip` VARCHAR(64) NOT NULL,
-  `email` VARCHAR(255) NOT NULL,
+  `ip` VARCHAR(45) NOT NULL,
+  `email` VARCHAR(145) NOT NULL,
   `attempts` INT NOT NULL DEFAULT 0,
   `locked_until` BIGINT NULL,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

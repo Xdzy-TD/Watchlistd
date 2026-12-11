@@ -1,0 +1,17 @@
+# Copy this file to config.properties (never commit secrets)
+# Default values work out of the box with XAMPP MySQL on Windows/macOS/Linux.
+
+PORT=8080
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_NAME=watchlistd
+DB_USER=root
+DB_PASSWORD=
+
+# Optional: Gemini API key for the Search-grounded Cinema Concierge
+GEMINI_API_KEY=
+
+# Optional: Pre-configure administrator credentials, or leave blank to claim
+# admin@adtu securely on first visit to /#/admin
+ADMIN_USERNAME=admin@adtu
+ADMIN_PASSWORD=

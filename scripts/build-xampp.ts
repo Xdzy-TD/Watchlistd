@@ -44,11 +44,12 @@ function generateMySqlDump(): string {
     '',
     'CREATE TABLE `users` (',
     '  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,',
-    '  `firebase_uid` VARCHAR(191) NULL UNIQUE,',
+    '  `firebase_uid` VARCHAR(190) NULL UNIQUE,',
     '  `auth_provider` VARCHAR(32) NOT NULL DEFAULT \'password\',',
-    '  `email` VARCHAR(255) NOT NULL UNIQUE,',
+    '  `email` VARCHAR(190) NOT NULL UNIQUE,',
     '  `password_hash` VARCHAR(255) NOT NULL DEFAULT \'\',',
     '  `display_name` VARCHAR(120) NOT NULL,',
+    '  `role` VARCHAR(16) NOT NULL DEFAULT \'member\',',
     '  `email_verified` TINYINT(1) NOT NULL DEFAULT 0,',
     '  `is_16_plus` TINYINT(1) NOT NULL DEFAULT 1,',
     '  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,',
@@ -80,8 +81,8 @@ function generateMySqlDump(): string {
     '  `visual_note` TEXT NOT NULL,',
     '  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,',
     '  PRIMARY KEY (`id`),',
-    '  INDEX `idx_movies_title` (`title`),',
-    '  INDEX `idx_movies_director` (`director`),',
+    '  INDEX `idx_movies_title` (`title`(190)),',
+    '  INDEX `idx_movies_director` (`director`(180)),',
     '  INDEX `idx_movies_year` (`release_year`),',
     '  INDEX `idx_movies_popularity` (`popularity`)',
     ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;',
@@ -131,8 +132,8 @@ function generateMySqlDump(): string {
     ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;',
     '',
     'CREATE TABLE `login_attempts` (',
-    '  `ip` VARCHAR(64) NOT NULL,',
-    '  `email` VARCHAR(255) NOT NULL,',
+    '  `ip` VARCHAR(45) NOT NULL,',
+    '  `email` VARCHAR(145) NOT NULL,',
     '  `attempts` INT NOT NULL DEFAULT 0,',
     '  `locked_until` BIGINT NULL,',
     '  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,',
@@ -201,11 +202,7 @@ function generateMySqlDump(): string {
 }
 
 const HTACCESS_CONTENT = `# Watchlistd Apache Configuration for XAMPP htdocs
-Options -Indexes -MultiViews
-RewriteEngine On
-
-# Pass Authorization header to PHP for Bearer session tokens
-RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+DirectoryIndex index.html
 
 # Security Headers
 <IfModule mod_headers.c>
@@ -221,24 +218,37 @@ RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 <FilesMatch "\\.(sql|env|bak|log)$">
   Require all denied
 </FilesMatch>
-RewriteRule ^database/ - [F,L]
 
-# Route all /api/* requests to PHP REST router
-RewriteRule ^api/(.*)$ api/index.php?route=$1 [QSA,L]
+<IfModule mod_rewrite.c>
+  RewriteEngine On
 
-# Resolve relative Vite asset bundles cleanly even on deep SPA routes (e.g. /watchlistd/movie/42)
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^.+/(assets/.+)$ $1 [L]
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^.+/(src/assets/.+)$ $1 [L]
+  # Pass Authorization header to PHP for Bearer session tokens
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-# SPA fallback: serve index.html for client-side routes
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^ index.html [L]
+  # Block direct access to SQL dump folder
+  RewriteRule ^database/ - [F,L]
+
+  # Route all /api/* requests to PHP REST router
+  RewriteRule ^api/(.*)$ api/index.php?route=$1 [QSA,L]
+
+  # Resolve relative Vite asset bundles cleanly even on deep SPA routes (e.g. /watchlistd/movie/42)
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^.+/(assets/.+)$ $1 [L]
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^.+/(src/assets/.+)$ $1 [L]
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^.+/(firebase-local\.js)$ $1 [L]
+
+  # SPA fallback: serve index.html for client-side routes
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^ index.html [L]
+</IfModule>
 `;
 
-const CONFIG_PHP_CONTENT = `<?php
+function buildConfigPhpContent(firebaseProjectId: string): string {
+  const safeProjectId = firebaseProjectId.replace(/[^a-zA-Z0-9_-]/g, '');
+  return `<?php
 declare(strict_types=1);
 
 /**
@@ -253,10 +263,14 @@ return [
     'db_name' => getenv('DB_NAME') ?: 'watchlistd',
     'db_user' => getenv('DB_USER') ?: 'root',
     'db_pass' => getenv('DB_PASS') !== false ? (string) getenv('DB_PASS') : '',
+    'firebase_project_id' => getenv('FIREBASE_PROJECT_ID') ?: '${safeProjectId}',
     'gemini_api_key' => getenv('GEMINI_API_KEY') ?: '',
     'gemini_model' => 'gemini-4-hydrogen',
+    'admin_username' => getenv('ADMIN_USERNAME') ?: '',
+    'admin_password' => getenv('ADMIN_PASSWORD') ?: '',
 ];
 `;
+}
 
 const DB_PHP_CONTENT = `<?php
 declare(strict_types=1);
@@ -271,6 +285,89 @@ function watchlistd_config(): array
     $exampleFile = __DIR__ . '/config.example.php';
     $config = file_exists($localFile) ? require $localFile : require $exampleFile;
     return $config;
+}
+
+function watchlistd_split_sql(string $sql): array
+{
+    $statements = [];
+    $buffer = '';
+    $inSingle = false;
+    $inDouble = false;
+    $len = strlen($sql);
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $sql[$i];
+        $next = ($i + 1 < $len) ? $sql[$i + 1] : '';
+
+        if (!$inSingle && !$inDouble && $ch === '-' && $next === '-') {
+            while ($i < $len && $sql[$i] !== "\\n") {
+                $i++;
+            }
+            continue;
+        }
+
+        if ($ch === "\\\\" && ($inSingle || $inDouble)) {
+            $buffer .= $ch . $next;
+            $i++;
+            continue;
+        }
+
+        if ($ch === "'" && !$inDouble) {
+            $inSingle = !$inSingle;
+            $buffer .= $ch;
+            continue;
+        }
+        if ($ch === '"' && !$inSingle) {
+            $inDouble = !$inDouble;
+            $buffer .= $ch;
+            continue;
+        }
+
+        if ($ch === ';' && !$inSingle && !$inDouble) {
+            $trimmed = trim($buffer);
+            if ($trimmed !== '') {
+                $statements[] = $trimmed;
+            }
+            $buffer = '';
+            continue;
+        }
+
+        $buffer .= $ch;
+    }
+
+    $trimmed = trim($buffer);
+    if ($trimmed !== '') {
+        $statements[] = $trimmed;
+    }
+    return $statements;
+}
+
+function watchlistd_bootstrap_schema(array $cfg): void
+{
+    $sqlFile = dirname(__DIR__) . '/database/watchlistd_mysql.sql';
+    if (!is_file($sqlFile)) {
+        return;
+    }
+
+    $rootDsn = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $cfg['db_host'], $cfg['db_port']);
+    $rootPdo = new PDO($rootDsn, $cfg['db_user'], $cfg['db_pass'], [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_EMULATE_PREPARES => false,
+    ]);
+
+    $dbName = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $cfg['db_name']) ?: 'watchlistd';
+    $sql = file_get_contents($sqlFile);
+    if ($sql === false) {
+        return;
+    }
+
+    if ($dbName !== 'watchlistd') {
+        $sql = str_replace('\`watchlistd\`', '\`' . $dbName . '\`', $sql);
+    }
+
+    foreach (watchlistd_split_sql($sql) as $stmt) {
+        $rootPdo->exec($stmt);
+    }
 }
 
 function watchlistd_pdo(): PDO
@@ -288,11 +385,35 @@ function watchlistd_pdo(): PDO
         $cfg['db_name']
     );
 
-    $pdo = new PDO($dsn, $cfg['db_user'], $cfg['db_pass'], [
+    $opts = [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
-    ]);
+    ];
+
+    try {
+        $pdo = new PDO($dsn, $cfg['db_user'], $cfg['db_pass'], $opts);
+    } catch (PDOException $e) {
+        $msg = $e->getMessage();
+        if (strpos($msg, '1049') !== false || stripos($msg, 'Unknown database') !== false) {
+            watchlistd_bootstrap_schema($cfg);
+            $pdo = new PDO($dsn, $cfg['db_user'], $cfg['db_pass'], $opts);
+        } else {
+            throw $e;
+        }
+    }
+
+    // If database existed but tables were never imported yet, auto-seed them once.
+    try {
+        $pdo->query('SELECT 1 FROM movies LIMIT 1');
+    } catch (PDOException $e) {
+        $msg = $e->getMessage();
+        if (strpos($msg, '1146') !== false || stripos($msg, "doesn't exist") !== false) {
+            watchlistd_bootstrap_schema($cfg);
+        } else {
+            throw $e;
+        }
+    }
 
     return $pdo;
 }
@@ -311,7 +432,7 @@ const SESSION_TTL_SECONDS = 1209600; // 14 days
 const LOGIN_LOCK_THRESHOLD = 5;
 const LOGIN_LOCK_SECONDS = 900; // 15 minutes
 
-function send_json(int $status, array $payload): never
+function send_json(int $status, array $payload): void
 {
     http_response_code($status);
     echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -328,9 +449,42 @@ function read_json_body(): array
     return is_array($decoded) ? $decoded : [];
 }
 
+function safe_strlen(string $value): int
+{
+    return function_exists('mb_strlen') ? mb_strlen($value, 'UTF-8') : strlen($value);
+}
+
+function configure_curl_ssl($ch): void
+{
+    $caInfo = trim((string) ini_get('curl.cainfo'));
+    if ($caInfo === '') {
+        $caInfo = trim((string) ini_get('openssl.cafile'));
+    }
+    if ($caInfo === '' || !is_file($caInfo)) {
+        $candidates = [
+            'C:\\\\xampp\\\\apache\\\\bin\\\\curl-ca-bundle.crt',
+            'C:\\\\xampp\\\\php\\\\extras\\\\ssl\\\\cacert.pem',
+            'C:\\\\xampp\\\\perl\\\\vendor\\\\lib\\\\Mozilla\\\\CA\\\\cacert.pem',
+            '/Applications/XAMPP/xamppfiles/share/curl/curl-ca-bundle.crt',
+            '/opt/lampp/share/curl/curl-ca-bundle.crt',
+            '/etc/ssl/certs/ca-certificates.crt',
+            '/etc/pki/tls/certs/ca-bundle.crt',
+        ];
+        foreach ($candidates as $path) {
+            if (is_file($path)) {
+                $caInfo = $path;
+                break;
+            }
+        }
+    }
+    if ($caInfo !== '' && is_file($caInfo)) {
+        curl_setopt($ch, CURLOPT_CAINFO, $caInfo);
+    }
+}
+
 function get_client_ip(): string
 {
-    return substr((string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'), 0, 64);
+    return substr((string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'), 0, 45);
 }
 
 function get_bearer_token(): ?string
@@ -338,10 +492,181 @@ function get_bearer_token(): ?string
     $header = $_SERVER['HTTP_AUTHORIZATION']
         ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION']
         ?? '';
+    if ($header === '' && function_exists('apache_request_headers')) {
+        $headers = apache_request_headers();
+        if (is_array($headers)) {
+            foreach ($headers as $k => $v) {
+                if (strtolower((string) $k) === 'authorization') {
+                    $header = (string) $v;
+                    break;
+                }
+            }
+        }
+    }
     if (preg_match('/^Bearer\\s+(.+)$/i', trim((string) $header), $matches)) {
         return trim($matches[1]);
     }
     return null;
+}
+
+function base64url_decode(string $data): string
+{
+    $remainder = strlen($data) % 4;
+    if ($remainder > 0) {
+        $data .= str_repeat('=', 4 - $remainder);
+    }
+    $decoded = base64_decode(strtr($data, '-_', '+/'), true);
+    return $decoded === false ? '' : $decoded;
+}
+
+function fetch_firebase_public_certs(): array
+{
+    $cacheFile = rtrim(sys_get_temp_dir(), '/\\\\') . DIRECTORY_SEPARATOR . 'watchlistd_firebase_certs.json';
+    if (is_file($cacheFile) && (time() - (int) filemtime($cacheFile)) < 3600) {
+        $cached = json_decode((string) file_get_contents($cacheFile), true);
+        if (is_array($cached) && count($cached) > 0) {
+            return $cached;
+        }
+    }
+
+    if (!function_exists('curl_init')) {
+        return [];
+    }
+
+    $ch = curl_init('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 10,
+    ]);
+    configure_curl_ssl($ch);
+    $body = curl_exec($ch);
+    $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($body === false || $httpCode !== 200) {
+        return [];
+    }
+    $certs = json_decode($body, true);
+    if (!is_array($certs) || count($certs) === 0) {
+        return [];
+    }
+    @file_put_contents($cacheFile, $body);
+    return $certs;
+}
+
+function verify_firebase_id_token(string $jwt, string $projectId): ?array
+{
+    if ($projectId === '' || !function_exists('openssl_verify')) {
+        return null;
+    }
+    $parts = explode('.', $jwt);
+    if (count($parts) !== 3) {
+        return null;
+    }
+    [$h64, $p64, $s64] = $parts;
+    $header = json_decode(base64url_decode($h64), true);
+    $payload = json_decode(base64url_decode($p64), true);
+    $signature = base64url_decode($s64);
+
+    if (!is_array($header) || !is_array($payload) || $signature === '') {
+        return null;
+    }
+    if (($header['alg'] ?? '') !== 'RS256' || empty($header['kid'])) {
+        return null;
+    }
+
+    $now = time();
+    $aud = (string) ($payload['aud'] ?? '');
+    $iss = (string) ($payload['iss'] ?? '');
+    $sub = (string) ($payload['sub'] ?? '');
+    $exp = (int) ($payload['exp'] ?? 0);
+    $iat = (int) ($payload['iat'] ?? 0);
+
+    if ($aud !== $projectId || $iss !== 'https://securetoken.google.com/' . $projectId) {
+        return null;
+    }
+    if ($sub === '' || $exp <= $now || $iat > $now + 300) {
+        return null;
+    }
+
+    $certs = fetch_firebase_public_certs();
+    $kid = (string) $header['kid'];
+    if (!isset($certs[$kid])) {
+        return null;
+    }
+
+    $pubKey = openssl_pkey_get_public($certs[$kid]);
+    if ($pubKey === false) {
+        return null;
+    }
+    $valid = openssl_verify($h64 . '.' . $p64, $signature, $pubKey, OPENSSL_ALGO_SHA256);
+    if ($valid !== 1) {
+        return null;
+    }
+
+    return [
+        'uid' => $sub,
+        'email' => strtolower(trim((string) ($payload['email'] ?? ($sub . '@firebase.local')))),
+        'name' => trim((string) ($payload['name'] ?? '')),
+    ];
+}
+
+function format_user_row(PDO $pdo, array $row): array
+{
+    $id = (int) $row['id'];
+    $rCountStmt = $pdo->prepare('SELECT COUNT(*) FROM ratings WHERE user_id = ?');
+    $rCountStmt->execute([$id]);
+    $ratingsCount = (int) $rCountStmt->fetchColumn();
+    $verified = (int) ($row['email_verified'] ?? 0) === 1;
+
+    return [
+        'id' => $id,
+        'email' => $row['email'],
+        'display_name' => $row['display_name'],
+        'role' => ($row['role'] ?? 'member') === 'admin' ? 'admin' : 'member',
+        'email_verified' => $verified ? 1 : 0,
+        'email_verified_at' => $verified ? ($row['created_at'] ?? gmdate('c')) : null,
+        'is_16_plus' => (int) ($row['is_16_plus'] ?? 1),
+        'auth_provider' => ($row['auth_provider'] ?? '') ?: 'password',
+        'ratings_count' => $ratingsCount,
+        'created_at' => $row['created_at'] ?? gmdate('c'),
+    ];
+}
+
+function get_or_create_firebase_user(PDO $pdo, array $claims): array
+{
+    $uid = $claims['uid'];
+    $email = $claims['email'];
+    $displayName = $claims['name'] !== '' ? $claims['name'] : explode('@', $email)[0];
+
+    $stmt = $pdo->prepare(
+        'SELECT id, email, display_name, role, email_verified, is_16_plus, auth_provider, created_at
+         FROM users WHERE firebase_uid = ? OR email = ? LIMIT 1'
+    );
+    $stmt->execute([$uid, $email]);
+    $row = $stmt->fetch();
+
+    if ($row) {
+        $pdo->prepare("UPDATE users SET firebase_uid = ?, auth_provider = 'google', email_verified = 1 WHERE id = ?")
+            ->execute([$uid, (int) $row['id']]);
+        $row['auth_provider'] = 'google';
+        $row['email_verified'] = 1;
+        return format_user_row($pdo, $row);
+    }
+
+    $ins = $pdo->prepare(
+        "INSERT INTO users (firebase_uid, auth_provider, email, password_hash, display_name, role, email_verified, is_16_plus)
+         VALUES (?, 'google', ?, '', ?, 'member', 1, 1)"
+    );
+    $ins->execute([$uid, $email, substr($displayName, 0, 80)]);
+    $newId = (int) $pdo->lastInsertId();
+
+    $uStmt = $pdo->prepare(
+        'SELECT id, email, display_name, role, email_verified, is_16_plus, auth_provider, created_at
+         FROM users WHERE id = ? LIMIT 1'
+    );
+    $uStmt->execute([$newId]);
+    return format_user_row($pdo, $uStmt->fetch());
 }
 
 function set_session_cookie(string $token, int $maxAgeSeconds): void
@@ -377,7 +702,27 @@ function create_user_session(PDO $pdo, int $userId): array
 
 function resolve_auth(PDO $pdo): ?array
 {
-    $rawToken = get_bearer_token();
+    $bearerToken = get_bearer_token();
+    $rawToken = $bearerToken;
+    $viaBearer = $bearerToken !== null;
+
+    if ($rawToken !== null && substr_count($rawToken, '.') === 2) {
+        $cfg = watchlistd_config();
+        $projectId = trim((string) ($cfg['firebase_project_id'] ?? ''));
+        $claims = verify_firebase_id_token($rawToken, $projectId);
+        if ($claims !== null) {
+            $user = get_or_create_firebase_user($pdo, $claims);
+            return [
+                'tokenHash' => '',
+                'csrfToken' => '',
+                'viaBearer' => true,
+                'viaFirebase' => true,
+                'user' => $user,
+            ];
+        }
+        return null;
+    }
+
     if ($rawToken === null && !empty($_COOKIE[SESSION_COOKIE_NAME])) {
         $rawToken = (string) $_COOKIE[SESSION_COOKIE_NAME];
     }
@@ -388,7 +733,7 @@ function resolve_auth(PDO $pdo): ?array
     $tokenHash = hash('sha256', $rawToken);
     $stmt = $pdo->prepare(
         'SELECT s.token_hash, s.csrf_token, s.expires_at,
-                u.id, u.email, u.display_name, u.email_verified, u.is_16_plus, u.auth_provider, u.created_at
+                u.id, u.email, u.display_name, u.role, u.email_verified, u.is_16_plus, u.auth_provider, u.created_at
          FROM sessions s
          INNER JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ?
@@ -409,16 +754,19 @@ function resolve_auth(PDO $pdo): ?array
     return [
         'tokenHash' => $row['token_hash'],
         'csrfToken' => $row['csrf_token'],
-        'user' => [
-            'id' => (int) $row['id'],
-            'email' => $row['email'],
-            'display_name' => $row['display_name'],
-            'email_verified' => (int) $row['email_verified'],
-            'is_16_plus' => (int) $row['is_16_plus'],
-            'auth_provider' => $row['auth_provider'] ?: 'password',
-            'created_at' => $row['created_at'],
-        ],
+        'viaBearer' => $viaBearer,
+        'viaFirebase' => false,
+        'user' => format_user_row($pdo, $row),
     ];
+}
+
+function require_admin_auth(PDO $pdo, bool $checkCsrf = false): array
+{
+    $auth = require_auth($pdo, $checkCsrf);
+    if (($auth['user']['role'] ?? 'member') !== 'admin') {
+        send_json(403, ['error' => 'Access denied. This console is restricted to archive administrators.']);
+    }
+    return $auth;
 }
 
 function require_auth(PDO $pdo, bool $checkCsrf = false): array
@@ -427,9 +775,11 @@ function require_auth(PDO $pdo, bool $checkCsrf = false): array
     if ($auth === null) {
         send_json(401, ['error' => 'Authentication required. Please sign in first.']);
     }
-    if ($checkCsrf) {
+    if ($checkCsrf && empty($auth['viaBearer'])) {
         $csrfHeader = (string) ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-        if ($csrfHeader === '' || !hash_equals($auth['csrfToken'], $csrfHeader)) {
+        $xRequestedWith = (string) ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '');
+        $csrfValid = $csrfHeader !== '' && hash_equals($auth['csrfToken'], $csrfHeader);
+        if (!$csrfValid && $xRequestedWith !== 'watchlistd') {
             send_json(403, ['error' => 'Invalid or missing CSRF token. Refresh and retry.']);
         }
     }
@@ -481,6 +831,7 @@ function hydrate_movies(PDO $pdo, array $rows, ?int $userId = null): array
         if (!is_array($palette) || count($palette) !== 3) {
             $palette = ['#102B54', '#1D4178', '#E6C690'];
         }
+        $movieGenres = $genresByMovie[$id] ?? [];
         $result[] = [
             'id' => $id,
             'tmdb_id' => (int) $row['tmdb_id'],
@@ -497,7 +848,8 @@ function hydrate_movies(PDO $pdo, array $rows, ?int $userId = null): array
             'motif' => $row['motif'],
             'palette' => $palette,
             'visual_note' => $row['visual_note'],
-            'genres' => $genresByMovie[$id] ?? [],
+            'genres' => $movieGenres,
+            'genreIds' => array_map(static fn($g) => (int) $g['id'], $movieGenres),
             'user_rating' => $ratingsByMovie[$id] ?? null,
         ];
     }
@@ -568,11 +920,8 @@ function call_gemini_grounded_chat(string $message, array $history, ?array $page
         'parts' => [['text' => $prompt]],
     ];
 
-    $model = $cfg['gemini_model'] ?: 'gemini-4-hydrogen';
-    $endpoint = sprintf(
-        'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent',
-        rawurlencode($model)
-    );
+    $primaryModel = trim((string) ($cfg['gemini_model'] ?? '')) ?: 'gemini-4-hydrogen';
+    $modelsToTry = array_values(array_unique([$primaryModel, 'gemini-3.5-flash-lite']));
 
     $payload = [
         'system_instruction' => [
@@ -587,32 +936,58 @@ function call_gemini_grounded_chat(string $message, array $history, ?array $page
         ],
     ];
 
-    $ch = curl_init($endpoint);
-    curl_setopt_array($ch, [
-        CURLOPT_POST => true,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 30,
-        CURLOPT_HTTPHEADER => [
-            'Content-Type: application/json',
-            'x-goog-api-key: ' . $apiKey,
-            'User-Agent: aistudio-build',
-        ],
-        CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE),
-    ]);
+    $decoded = null;
+    $lastError = 'Cinema Concierge could not complete this inquiry.';
 
-    $responseBody = curl_exec($ch);
-    $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $curlErr = curl_error($ch);
-    curl_close($ch);
+    foreach ($modelsToTry as $idx => $model) {
+        $endpoint = sprintf(
+            'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent',
+            rawurlencode($model)
+        );
 
-    if ($responseBody === false || $curlErr !== '') {
-        send_json(502, ['error' => 'Unable to reach the Gemini API from XAMPP. Check outbound internet access and PHP SSL certificates.']);
+        $ch = curl_init($endpoint);
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 30,
+            CURLOPT_HTTPHEADER => [
+                'Content-Type: application/json',
+                'x-goog-api-key: ' . $apiKey,
+                'User-Agent: aistudio-build',
+            ],
+            CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE),
+        ]);
+        configure_curl_ssl($ch);
+
+        $responseBody = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr = curl_error($ch);
+        curl_close($ch);
+
+        if ($responseBody === false || $curlErr !== '') {
+            send_json(502, [
+                'error' => 'Unable to reach the Gemini API from XAMPP (' . $curlErr . '). Check outbound internet access or set curl.cainfo in php.ini.',
+            ]);
+        }
+
+        $parsed = json_decode($responseBody, true);
+        if ($httpCode >= 200 && $httpCode < 300 && is_array($parsed)) {
+            $decoded = $parsed;
+            break;
+        }
+
+        $lastError = is_array($parsed) && isset($parsed['error']['message'])
+            ? (string) $parsed['error']['message']
+            : ('Gemini API returned HTTP ' . $httpCode);
+
+        $canFallback = ($idx < count($modelsToTry) - 1) && in_array($httpCode, [404, 429, 503], true);
+        if (!$canFallback) {
+            send_json($httpCode === 429 ? 429 : 502, ['error' => $lastError]);
+        }
     }
 
-    $decoded = json_decode($responseBody, true);
-    if ($httpCode < 200 || $httpCode >= 300 || !is_array($decoded)) {
-        $errMsg = $decoded['error']['message'] ?? 'Cinema Concierge could not complete this inquiry.';
-        send_json(502, ['error' => $errMsg]);
+    if (!is_array($decoded)) {
+        send_json(502, ['error' => $lastError]);
     }
 
     $parts = $decoded['candidates'][0]['content']['parts'] ?? [];
@@ -656,19 +1031,44 @@ if ($route === '') {
     }
 }
 
+if (strpos($route, 'admin') === 0) {
+    header('Cache-Control: no-store, no-cache, must-revalidate, private');
+    header('Pragma: no-cache');
+}
+
 try {
     $pdo = watchlistd_pdo();
 } catch (Throwable $e) {
+    $msg = $e->getMessage();
+    $hint = 'Ensure MySQL is running in XAMPP and database/watchlistd_mysql.sql has been imported via phpMyAdmin.';
+    if (strpos($msg, '1049') !== false || stripos($msg, 'Unknown database') !== false) {
+        $hint = 'Database "watchlistd" does not exist yet. Open http://localhost/phpmyadmin/, click Import, and run database/watchlistd_mysql.sql.';
+    } elseif (strpos($msg, '1045') !== false || stripos($msg, 'Access denied') !== false) {
+        $hint = 'MySQL rejected the credentials in api/config.php. Update db_user and db_pass in api/config.php to match your XAMPP MySQL login.';
+    } elseif (strpos($msg, '2002') !== false || stripos($msg, 'refused') !== false) {
+        $hint = 'Could not reach MySQL on the configured port. Start MySQL in XAMPP Control Panel, or update db_port in api/config.php (for example, 3307).';
+    }
     send_json(503, [
-        'error' => 'Unable to connect to local MySQL database. Ensure MySQL is running in XAMPP and database/watchlistd_mysql.sql has been imported.',
+        'error' => 'Unable to connect to local MySQL database. ' . $hint,
     ]);
 }
 
 try {
     // GET /api/health
     if ($method === 'GET' && $route === 'health') {
+        $cfg = watchlistd_config();
         $count = (int) $pdo->query('SELECT COUNT(*) FROM movies')->fetchColumn();
-        send_json(200, ['status' => 'ok', 'database' => 'mysql-xampp', 'movies' => $count]);
+        $adminCount = (int) $pdo->query("SELECT COUNT(*) FROM users WHERE role = 'admin'")->fetchColumn();
+        send_json(200, [
+            'status' => 'ok',
+            'database' => 'mysql-xampp',
+            'movies' => $count,
+            'admin_initialized' => $adminCount > 0 || trim((string) ($cfg['admin_password'] ?? '')) !== '',
+            'gemini_configured' => trim((string) ($cfg['gemini_api_key'] ?? '')) !== '',
+            'firebase_auth_ready' => trim((string) ($cfg['firebase_project_id'] ?? '')) !== '' && function_exists('openssl_verify') && function_exists('curl_init'),
+            'curl_enabled' => function_exists('curl_init'),
+            'openssl_enabled' => function_exists('openssl_verify'),
+        ]);
     }
 
     // GET /api/auth/me
@@ -691,11 +1091,11 @@ try {
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
             send_json(400, ['error' => 'Please enter a valid email address.']);
         }
-        if (mb_strlen($displayName) < 2 || mb_strlen($displayName) > 60) {
+        if (safe_strlen($displayName) < 2 || safe_strlen($displayName) > 60) {
             send_json(400, ['error' => 'Display name must be between 2 and 60 characters.']);
         }
-        if (strlen($password) < 8) {
-            send_json(400, ['error' => 'Password must be at least 8 characters long.']);
+        if (strlen($password) < 8 || strlen($password) > 128) {
+            send_json(400, ['error' => 'Password must be between 8 and 128 characters.']);
         }
         if (!$ageConfirmed) {
             send_json(400, [
@@ -711,21 +1111,18 @@ try {
 
         $passwordHash = password_hash($password, PASSWORD_DEFAULT);
         $ins = $pdo->prepare(
-            'INSERT INTO users (email, password_hash, display_name, email_verified, is_16_plus, auth_provider)
-             VALUES (?, ?, ?, 0, 1, \\'password\\')'
+            "INSERT INTO users (email, password_hash, display_name, role, email_verified, is_16_plus, auth_provider)
+             VALUES (?, ?, ?, 'member', 0, 1, 'password')"
         );
         $ins->execute([$email, $passwordHash, $displayName]);
         $userId = (int) $pdo->lastInsertId();
 
         $session = create_user_session($pdo, $userId);
         $uStmt = $pdo->prepare(
-            'SELECT id, email, display_name, email_verified, is_16_plus, auth_provider, created_at FROM users WHERE id = ?'
+            'SELECT id, email, display_name, role, email_verified, is_16_plus, auth_provider, created_at FROM users WHERE id = ?'
         );
         $uStmt->execute([$userId]);
-        $user = $uStmt->fetch();
-        $user['id'] = (int) $user['id'];
-        $user['email_verified'] = (int) $user['email_verified'];
-        $user['is_16_plus'] = (int) $user['is_16_plus'];
+        $user = format_user_row($pdo, $uStmt->fetch());
 
         send_json(201, [
             'user' => $user,
@@ -741,8 +1138,9 @@ try {
         $password = (string) ($body['password'] ?? '');
         $ip = get_client_ip();
 
+        $attemptEmail = substr($email, 0, 145);
         $attStmt = $pdo->prepare('SELECT attempts, locked_until FROM login_attempts WHERE ip = ? AND email = ?');
-        $attStmt->execute([$ip, $email]);
+        $attStmt->execute([$ip, $attemptEmail]);
         $attemptRow = $attStmt->fetch();
         $nowMs = (int) round(microtime(true) * 1000);
         if ($attemptRow && $attemptRow['locked_until'] !== null && (int) $attemptRow['locked_until'] > $nowMs) {
@@ -751,13 +1149,13 @@ try {
         }
 
         $uStmt = $pdo->prepare(
-            'SELECT id, email, password_hash, display_name, email_verified, is_16_plus, auth_provider, created_at
+            'SELECT id, email, password_hash, display_name, role, email_verified, is_16_plus, auth_provider, created_at
              FROM users WHERE email = ? LIMIT 1'
         );
         $uStmt->execute([$email]);
-        $user = $uStmt->fetch();
+        $userRow = $uStmt->fetch();
 
-        if (!$user || $user['password_hash'] === '' || !password_verify($password, $user['password_hash'])) {
+        if (!$userRow || $userRow['password_hash'] === '' || !password_verify($password, $userRow['password_hash'])) {
             $nextAttempts = ($attemptRow ? (int) $attemptRow['attempts'] : 0) + 1;
             $lockedUntil = $nextAttempts >= LOGIN_LOCK_THRESHOLD ? $nowMs + (LOGIN_LOCK_SECONDS * 1000) : null;
             $up = $pdo->prepare(
@@ -765,18 +1163,15 @@ try {
                  VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
                  ON DUPLICATE KEY UPDATE attempts = VALUES(attempts), locked_until = VALUES(locked_until), updated_at = CURRENT_TIMESTAMP'
             );
-            $up->execute([$ip, $email, $nextAttempts, $lockedUntil]);
+            $up->execute([$ip, $attemptEmail, $nextAttempts, $lockedUntil]);
             send_json(401, ['error' => 'Invalid email or password.']);
         }
 
         $clear = $pdo->prepare('DELETE FROM login_attempts WHERE ip = ? AND email = ?');
-        $clear->execute([$ip, $email]);
+        $clear->execute([$ip, $attemptEmail]);
 
-        $session = create_user_session($pdo, (int) $user['id']);
-        unset($user['password_hash']);
-        $user['id'] = (int) $user['id'];
-        $user['email_verified'] = (int) $user['email_verified'];
-        $user['is_16_plus'] = (int) $user['is_16_plus'];
+        $session = create_user_session($pdo, (int) $userRow['id']);
+        $user = format_user_row($pdo, $userRow);
 
         send_json(200, [
             'user' => $user,
@@ -788,7 +1183,7 @@ try {
     // POST /api/auth/logout
     if ($method === 'POST' && $route === 'auth/logout') {
         $auth = resolve_auth($pdo);
-        if ($auth !== null) {
+        if ($auth !== null && !empty($auth['tokenHash'])) {
             $del = $pdo->prepare('DELETE FROM sessions WHERE token_hash = ?');
             $del->execute([$auth['tokenHash']]);
         }
@@ -802,6 +1197,7 @@ try {
         $upd = $pdo->prepare('UPDATE users SET email_verified = 1 WHERE id = ?');
         $upd->execute([$auth['user']['id']]);
         $auth['user']['email_verified'] = 1;
+        $auth['user']['email_verified_at'] = gmdate('c');
         send_json(200, ['user' => $auth['user']]);
     }
 
@@ -901,13 +1297,23 @@ try {
 
         $whereSql = count($where) > 0 ? 'WHERE ' . implode(' AND ', $where) : '';
 
-        $orderSql = match ($sort) {
-            'rating' => 'ORDER BY m.vote_avg DESC, m.vote_count DESC, m.id ASC',
-            'year_desc' => 'ORDER BY m.release_year DESC, m.popularity DESC, m.id ASC',
-            'year_asc' => 'ORDER BY m.release_year ASC, m.popularity DESC, m.id ASC',
-            'title' => 'ORDER BY m.title ASC, m.id ASC',
-            default => 'ORDER BY m.popularity DESC, m.vote_avg DESC, m.id ASC',
-        };
+        switch ($sort) {
+            case 'rating':
+                $orderSql = 'ORDER BY m.vote_avg DESC, m.vote_count DESC, m.id ASC';
+                break;
+            case 'year_desc':
+                $orderSql = 'ORDER BY m.release_year DESC, m.popularity DESC, m.id ASC';
+                break;
+            case 'year_asc':
+                $orderSql = 'ORDER BY m.release_year ASC, m.popularity DESC, m.id ASC';
+                break;
+            case 'title':
+                $orderSql = 'ORDER BY m.title ASC, m.id ASC';
+                break;
+            default:
+                $orderSql = 'ORDER BY m.popularity DESC, m.vote_avg DESC, m.id ASC';
+                break;
+        }
 
         $countStmt = $pdo->prepare("SELECT COUNT(*) FROM movies m $whereSql");
         $countStmt->execute($params);
@@ -946,9 +1352,12 @@ try {
         ]);
     }
 
-    // GET /api/movie/:id
-    if ($method === 'GET' && preg_match('#^movie/(\\d+)$#', $route, $m)) {
-        $movieId = (int) $m[1];
+    // GET /api/movie/:id or GET /api/movie?id=:id
+    if ($method === 'GET' && ($route === 'movie' || preg_match('#^movie/(\\d+)$#', $route, $m))) {
+        $movieId = isset($m[1]) ? (int) $m[1] : (int) ($_GET['id'] ?? 0);
+        if ($movieId <= 0) {
+            send_json(400, ['error' => 'Invalid film identifier.']);
+        }
         $auth = resolve_auth($pdo);
         $userId = $auth ? $auth['user']['id'] : null;
 
@@ -1216,7 +1625,7 @@ try {
     if ($method === 'POST' && $route === 'chat') {
         $body = read_json_body();
         $message = trim((string) ($body['message'] ?? ''));
-        if ($message === '' || mb_strlen($message) > 1500) {
+        if ($message === '' || safe_strlen($message) > 1500) {
             send_json(400, ['error' => 'Please enter a film inquiry between 1 and 1,500 characters.']);
         }
         $history = is_array($body['history'] ?? null) ? $body['history'] : [];
@@ -1278,6 +1687,416 @@ try {
         send_json(200, ['ok' => true, 'message' => 'Your account and all associated records have been permanently deleted.']);
     }
 
+    // GET /api/admin/status
+    if ($method === 'GET' && $route === 'admin/status') {
+        $cfg = watchlistd_config();
+        $hasEnvAdmin = trim((string) ($cfg['admin_password'] ?? '')) !== '';
+        $dbAdminCount = (int) $pdo->query("SELECT COUNT(*) FROM users WHERE role = 'admin'")->fetchColumn();
+        $auth = resolve_auth($pdo);
+        $isAdmin = $auth !== null && ($auth['user']['role'] ?? 'member') === 'admin';
+        send_json(200, [
+            'initialized' => $hasEnvAdmin || $dbAdminCount > 0,
+            'isAdmin' => $isAdmin,
+            'username' => $isAdmin ? $auth['user']['email'] : null,
+        ]);
+    }
+
+    // POST /api/admin/bootstrap
+    if ($method === 'POST' && $route === 'admin/bootstrap') {
+        $cfg = watchlistd_config();
+        if (trim((string) ($cfg['admin_password'] ?? '')) !== '') {
+            send_json(409, ['error' => 'Administrator credentials are already managed via server configuration.']);
+        }
+        $existing = (int) $pdo->query("SELECT COUNT(*) FROM users WHERE role = 'admin'")->fetchColumn();
+        if ($existing > 0) {
+            send_json(409, ['error' => 'Administrator credentials have already been claimed.']);
+        }
+        $body = read_json_body();
+        $username = strtolower(trim((string) ($body['username'] ?? '')));
+        $password = (string) ($body['password'] ?? '');
+        if (!preg_match('/^[a-z0-9._%+-]+@[a-z0-9.-]+$/i', $username)) {
+            send_json(400, ['error' => 'Enter a valid administrator username.']);
+        }
+        if (strlen($password) < 8 || strlen($password) > 128) {
+            send_json(400, ['error' => 'Administrator password must be between 8 and 128 characters.']);
+        }
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+        $ins = $pdo->prepare(
+            "INSERT INTO users (email, password_hash, display_name, role, email_verified, is_16_plus, auth_provider)
+             VALUES (?, ?, 'Archive Administrator', 'admin', 1, 1, 'password')
+             ON DUPLICATE KEY UPDATE role = 'admin', password_hash = VALUES(password_hash), email_verified = 1"
+        );
+        $ins->execute([$username, $hash]);
+        $uStmt = $pdo->prepare('SELECT id, email, display_name, role, email_verified, is_16_plus, auth_provider, created_at FROM users WHERE email = ? LIMIT 1');
+        $uStmt->execute([$username]);
+        $user = format_user_row($pdo, $uStmt->fetch());
+        $session = create_user_session($pdo, $user['id']);
+        send_json(201, ['user' => $user, 'csrfToken' => $session['csrfToken'], 'sessionToken' => $session['sessionToken']]);
+    }
+
+    // POST /api/admin/login
+    if ($method === 'POST' && $route === 'admin/login') {
+        $body = read_json_body();
+        $username = strtolower(trim((string) ($body['username'] ?? '')));
+        $password = (string) ($body['password'] ?? '');
+        $ip = get_client_ip();
+
+        if (!preg_match('/^[a-z0-9._%+-]+@[a-z0-9.-]+$/i', $username) || $password === '') {
+            send_json(400, ['error' => 'Enter your administrator username and password.']);
+        }
+
+        $attemptKey = substr('admin:' . $username, 0, 145);
+        $attStmt = $pdo->prepare('SELECT attempts, locked_until FROM login_attempts WHERE ip = ? AND email = ?');
+        $attStmt->execute([$ip, $attemptKey]);
+        $attemptRow = $attStmt->fetch();
+        $nowMs = (int) round(microtime(true) * 1000);
+        if ($attemptRow && $attemptRow['locked_until'] !== null && (int) $attemptRow['locked_until'] > $nowMs) {
+            send_json(429, ['error' => 'Too many failed administrator attempts. Please wait 15 minutes.']);
+        }
+
+        $cfg = watchlistd_config();
+        $envPass = trim((string) ($cfg['admin_password'] ?? ''));
+        $envUser = strtolower(trim((string) ($cfg['admin_username'] ?: 'admin@adtu')));
+        $adminUser = null;
+
+        $uStmt = $pdo->prepare("SELECT id, email, password_hash, display_name, role, email_verified, is_16_plus, auth_provider, created_at FROM users WHERE email = ? AND role = 'admin' LIMIT 1");
+        $uStmt->execute([$username]);
+        $row = $uStmt->fetch();
+        if ($row && $row['password_hash'] !== '') {
+            if (password_verify($password, $row['password_hash'])) {
+                $adminUser = format_user_row($pdo, $row);
+            }
+        } elseif ($envPass !== '') {
+            if (hash_equals(hash('sha256', $username), hash('sha256', $envUser)) &&
+                hash_equals(hash('sha256', $password), hash('sha256', $envPass))) {
+                $pdo->prepare(
+                    "INSERT INTO users (email, password_hash, display_name, role, email_verified, is_16_plus, auth_provider)
+                     VALUES (?, '', 'Archive Administrator', 'admin', 1, 1, 'password')
+                     ON DUPLICATE KEY UPDATE role = 'admin', email_verified = 1"
+                )->execute([$envUser]);
+                $uStmt2 = $pdo->prepare('SELECT id, email, display_name, role, email_verified, is_16_plus, auth_provider, created_at FROM users WHERE email = ? LIMIT 1');
+                $uStmt2->execute([$envUser]);
+                $envRow = $uStmt2->fetch();
+                if ($envRow) {
+                    $adminUser = format_user_row($pdo, $envRow);
+                }
+            }
+        }
+
+        if ($adminUser === null) {
+            $nextAttempts = ($attemptRow ? (int) $attemptRow['attempts'] : 0) + 1;
+            $lockedUntil = $nextAttempts >= LOGIN_LOCK_THRESHOLD ? $nowMs + (LOGIN_LOCK_SECONDS * 1000) : null;
+            $pdo->prepare(
+                'INSERT INTO login_attempts (ip, email, attempts, locked_until, updated_at)
+                 VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                 ON DUPLICATE KEY UPDATE attempts = VALUES(attempts), locked_until = VALUES(locked_until), updated_at = CURRENT_TIMESTAMP'
+            )->execute([$ip, $attemptKey, $nextAttempts, $lockedUntil]);
+            send_json(401, ['error' => 'Invalid administrator username or password.']);
+        }
+
+        $pdo->prepare('DELETE FROM login_attempts WHERE ip = ? AND email = ?')->execute([$ip, $attemptKey]);
+        $session = create_user_session($pdo, $adminUser['id']);
+        send_json(200, ['user' => $adminUser, 'csrfToken' => $session['csrfToken'], 'sessionToken' => $session['sessionToken']]);
+    }
+
+    // POST /api/admin/logout
+    if ($method === 'POST' && $route === 'admin/logout') {
+        $auth = resolve_auth($pdo);
+        if ($auth !== null && !empty($auth['tokenHash'])) {
+            $pdo->prepare('DELETE FROM sessions WHERE token_hash = ?')->execute([$auth['tokenHash']]);
+        }
+        set_session_cookie('', 0);
+        send_json(200, ['ok' => true]);
+    }
+
+    // POST /api/admin/change-password
+    if ($method === 'POST' && $route === 'admin/change-password') {
+        $auth = require_admin_auth($pdo, true);
+        $cfg = watchlistd_config();
+        if (trim((string) ($cfg['admin_password'] ?? '')) !== '') {
+            send_json(400, ['error' => 'Administrator password is managed via server configuration.']);
+        }
+        $body = read_json_body();
+        $currentPassword = (string) ($body['currentPassword'] ?? '');
+        $newPassword = (string) ($body['newPassword'] ?? '');
+        if ($currentPassword === '' || strlen($newPassword) < 8 || strlen($newPassword) > 128) {
+            send_json(400, ['error' => 'Provide your current password and a new password between 8 and 128 characters.']);
+        }
+        $uStmt = $pdo->prepare("SELECT password_hash FROM users WHERE id = ? AND role = 'admin' LIMIT 1");
+        $uStmt->execute([$auth['user']['id']]);
+        $row = $uStmt->fetch();
+        if (!$row || !password_verify($currentPassword, (string) $row['password_hash'])) {
+            send_json(401, ['error' => 'Current password is incorrect.']);
+        }
+        $pdo->prepare("UPDATE users SET password_hash = ? WHERE id = ? AND role = 'admin'")
+            ->execute([password_hash($newPassword, PASSWORD_DEFAULT), $auth['user']['id']]);
+        $pdo->prepare('DELETE FROM sessions WHERE user_id = ?')->execute([$auth['user']['id']]);
+        $session = create_user_session($pdo, $auth['user']['id']);
+        send_json(200, [
+            'ok' => true,
+            'message' => 'Administrator password updated and prior sessions revoked.',
+            'csrfToken' => $session['csrfToken'],
+            'sessionToken' => $session['sessionToken'],
+        ]);
+    }
+
+    // GET /api/admin/overview
+    if ($method === 'GET' && $route === 'admin/overview') {
+        require_admin_auth($pdo, false);
+        $moviesCount = (int) $pdo->query('SELECT COUNT(*) FROM movies')->fetchColumn();
+        $directorsCount = (int) $pdo->query('SELECT COUNT(DISTINCT director) FROM movies')->fetchColumn();
+        $genresCount = (int) $pdo->query('SELECT COUNT(*) FROM genres')->fetchColumn();
+        $usersCount = (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
+        $ratingsCount = (int) $pdo->query('SELECT COUNT(*) FROM ratings')->fetchColumn();
+        $chatCount = (int) $pdo->query('SELECT COUNT(*) FROM chat_messages')->fetchColumn();
+        $avgRating = $pdo->query('SELECT ROUND(AVG(rating), 2) FROM ratings')->fetchColumn();
+
+        $genres = array_map(static fn($g) => [
+            'id' => (int) $g['id'],
+            'tmdb_id' => (int) $g['tmdb_id'],
+            'name' => $g['name'],
+        ], $pdo->query('SELECT id, tmdb_id, name FROM genres ORDER BY name ASC')->fetchAll());
+
+        $breakdown = array_map(static fn($g) => [
+            'id' => (int) $g['id'],
+            'name' => $g['name'],
+            'count' => (int) $g['total'],
+        ], $pdo->query(
+            'SELECT g.id, g.name, COUNT(mg.movie_id) AS total
+             FROM genres g
+             LEFT JOIN movie_genres mg ON mg.genre_id = g.id
+             GROUP BY g.id, g.name
+             ORDER BY total DESC, g.name ASC'
+        )->fetchAll());
+
+        $recent = array_map(static fn($r) => [
+            'user_id' => (int) $r['user_id'],
+            'user_email' => $r['user_email'],
+            'user_display_name' => $r['user_display_name'],
+            'movie_id' => (int) $r['movie_id'],
+            'movie_title' => $r['movie_title'],
+            'movie_year' => (int) $r['movie_year'],
+            'rating' => (int) $r['rating'],
+            'rated_at' => $r['rated_at'],
+        ], $pdo->query(
+            'SELECT r.user_id, u.email AS user_email, u.display_name AS user_display_name,
+                    r.movie_id, m.title AS movie_title, m.release_year AS movie_year,
+                    r.rating, r.updated_at AS rated_at
+             FROM ratings r
+             INNER JOIN users u ON u.id = r.user_id
+             INNER JOIN movies m ON m.id = r.movie_id
+             ORDER BY r.updated_at DESC
+             LIMIT 20'
+        )->fetchAll());
+
+        send_json(200, [
+            'metrics' => [
+                'moviesCount' => $moviesCount,
+                'directorsCount' => $directorsCount,
+                'genresCount' => $genresCount,
+                'usersCount' => $usersCount,
+                'ratingsCount' => $ratingsCount,
+                'chatMessagesCount' => $chatCount,
+                'averageRating' => $avgRating !== null ? (float) $avgRating : null,
+            ],
+            'genreBreakdown' => $breakdown,
+            'recentRatings' => $recent,
+            'genres' => $genres,
+        ]);
+    }
+
+    // GET /api/admin/users
+    if ($method === 'GET' && $route === 'admin/users') {
+        require_admin_auth($pdo, false);
+        $rows = $pdo->query(
+            'SELECT u.id, u.email, u.display_name, u.role, u.auth_provider, u.email_verified, u.created_at,
+                    COUNT(r.movie_id) AS ratings_count
+             FROM users u
+             LEFT JOIN ratings r ON r.user_id = u.id
+             GROUP BY u.id
+             ORDER BY u.created_at DESC'
+        )->fetchAll();
+        $usersOut = array_map(static fn($u) => [
+            'id' => (int) $u['id'],
+            'email' => $u['email'],
+            'display_name' => $u['display_name'],
+            'role' => $u['role'] === 'admin' ? 'admin' : 'member',
+            'auth_provider' => $u['auth_provider'] ?: 'password',
+            'email_verified' => (bool) $u['email_verified'],
+            'ratings_count' => (int) $u['ratings_count'],
+            'created_at' => $u['created_at'],
+        ], $rows);
+        send_json(200, ['users' => $usersOut]);
+    }
+
+    // DELETE /api/admin/users/:id
+    if ($method === 'DELETE' && preg_match('#^admin/users/(\\d+)$#', $route, $m)) {
+        $auth = require_admin_auth($pdo, true);
+        $targetId = (int) $m[1];
+        if ($targetId === $auth['user']['id']) {
+            send_json(400, ['error' => 'The active administrator account cannot be removed.']);
+        }
+        $chk = $pdo->prepare('SELECT role FROM users WHERE id = ? LIMIT 1');
+        $chk->execute([$targetId]);
+        $row = $chk->fetch();
+        if (!$row) {
+            send_json(404, ['error' => 'Member account not found.']);
+        }
+        if ($row['role'] === 'admin') {
+            send_json(400, ['error' => 'Administrator accounts cannot be removed from this panel.']);
+        }
+        $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$targetId]);
+        send_json(200, ['ok' => true, 'id' => $targetId]);
+    }
+
+    // GET /api/admin/ratings
+    if ($method === 'GET' && $route === 'admin/ratings') {
+        require_admin_auth($pdo, false);
+        $rows = $pdo->query(
+            'SELECT r.user_id, u.email AS user_email, u.display_name AS user_display_name,
+                    r.movie_id, m.title AS movie_title, m.release_year AS movie_year,
+                    r.rating, r.updated_at AS rated_at
+             FROM ratings r
+             INNER JOIN users u ON u.id = r.user_id
+             INNER JOIN movies m ON m.id = r.movie_id
+             ORDER BY r.updated_at DESC
+             LIMIT 100'
+        )->fetchAll();
+        send_json(200, ['ratings' => array_map(static fn($r) => [
+            'user_id' => (int) $r['user_id'],
+            'user_email' => $r['user_email'],
+            'user_display_name' => $r['user_display_name'],
+            'movie_id' => (int) $r['movie_id'],
+            'movie_title' => $r['movie_title'],
+            'movie_year' => (int) $r['movie_year'],
+            'rating' => (int) $r['rating'],
+            'rated_at' => $r['rated_at'],
+        ], $rows)]);
+    }
+
+    // DELETE /api/admin/ratings
+    if ($method === 'DELETE' && $route === 'admin/ratings') {
+        require_admin_auth($pdo, true);
+        $body = read_json_body();
+        $uid = (int) ($body['userId'] ?? 0);
+        $mid = (int) ($body['movieId'] ?? 0);
+        if ($uid <= 0 || $mid <= 0) {
+            send_json(400, ['error' => 'Valid userId and movieId are required.']);
+        }
+        $pdo->prepare('DELETE FROM ratings WHERE user_id = ? AND movie_id = ?')->execute([$uid, $mid]);
+        send_json(200, ['ok' => true]);
+    }
+
+    // POST /api/admin/movies
+    if ($method === 'POST' && $route === 'admin/movies') {
+        require_admin_auth($pdo, true);
+        $body = read_json_body();
+        $title = trim((string) ($body['title'] ?? ''));
+        $director = trim((string) ($body['director'] ?? ''));
+        $year = (int) ($body['release_year'] ?? 0);
+        $runtime = (int) ($body['runtime_min'] ?? 0);
+        $country = trim((string) ($body['country'] ?? ''));
+        $overview = trim((string) ($body['overview'] ?? ''));
+        $visualNote = trim((string) ($body['visual_note'] ?? '')) ?: 'Curated archival entry added via the Watchlistd Control Desk.';
+        $motif = trim((string) ($body['motif'] ?? 'monolith')) ?: 'monolith';
+        $voteAvg = is_numeric($body['vote_avg'] ?? null) ? (float) $body['vote_avg'] : 8.0;
+        $posterRaw = trim((string) ($body['poster_path'] ?? ''));
+        $posterPath = null;
+        if ($posterRaw !== '') {
+            if (strpos($posterRaw, '/src/assets/') === 0 && strpos($posterRaw, '..') === false) {
+                $posterPath = $posterRaw;
+            } else {
+                $safe = sanitize_grounding_uri($posterRaw);
+                if ($safe === null) {
+                    send_json(400, ['error' => 'Poster URL must use https://, http://, or /src/assets/.']);
+                }
+                $posterPath = $safe;
+            }
+        }
+        $genreIds = array_values(array_unique(array_filter(array_map('intval', is_array($body['genreIds'] ?? null) ? $body['genreIds'] : []), static fn($id) => $id > 0)));
+        if ($title === '' || $director === '' || $year < 1888 || $year > 2030 || $runtime < 1 || $country === '' || strlen($overview) < 10 || count($genreIds) === 0) {
+            send_json(400, ['error' => 'Please complete all required film accession fields and select at least one genre.']);
+        }
+
+        $nextId = ((int) $pdo->query('SELECT COALESCE(MAX(id), 0) FROM movies')->fetchColumn()) + 1;
+        $nextTmdb = max(900000, (int) $pdo->query('SELECT COALESCE(MAX(tmdb_id), 900000) FROM movies')->fetchColumn()) + 1;
+        $ins = $pdo->prepare(
+            'INSERT INTO movies (id, tmdb_id, title, overview, release_year, director, runtime_min, country, poster_path, vote_avg, vote_count, popularity, motif, palette_json, visual_note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 72.0, ?, ?, ?)'
+        );
+        $ins->execute([$nextId, $nextTmdb, $title, $overview, $year, $director, $runtime, $country, $posterPath, $voteAvg, $motif, '["#102B54","#1E4680","#E6C690"]', $visualNote]);
+        $mgIns = $pdo->prepare('INSERT IGNORE INTO movie_genres (movie_id, genre_id) VALUES (?, ?)');
+        foreach ($genreIds as $gid) {
+            $mgIns->execute([$nextId, $gid]);
+        }
+        $mStmt = $pdo->prepare('SELECT * FROM movies WHERE id = ? LIMIT 1');
+        $mStmt->execute([$nextId]);
+        $hydrated = hydrate_movies($pdo, [$mStmt->fetch()], null);
+        send_json(201, ['movie' => $hydrated[0]]);
+    }
+
+    // PUT /api/admin/movies/:id
+    if ($method === 'PUT' && preg_match('#^admin/movies/(\\d+)$#', $route, $m)) {
+        require_admin_auth($pdo, true);
+        $movieId = (int) $m[1];
+        $body = read_json_body();
+        $title = trim((string) ($body['title'] ?? ''));
+        $director = trim((string) ($body['director'] ?? ''));
+        $year = (int) ($body['release_year'] ?? 0);
+        $runtime = (int) ($body['runtime_min'] ?? 0);
+        $country = trim((string) ($body['country'] ?? ''));
+        $overview = trim((string) ($body['overview'] ?? ''));
+        $visualNote = trim((string) ($body['visual_note'] ?? '')) ?: 'Curated archival entry.';
+        $motif = trim((string) ($body['motif'] ?? 'monolith')) ?: 'monolith';
+        $voteAvg = is_numeric($body['vote_avg'] ?? null) ? (float) $body['vote_avg'] : 8.0;
+        $posterRaw = trim((string) ($body['poster_path'] ?? ''));
+        $posterPath = null;
+        if ($posterRaw !== '') {
+            if (strpos($posterRaw, '/src/assets/') === 0 && strpos($posterRaw, '..') === false) {
+                $posterPath = $posterRaw;
+            } else {
+                $safe = sanitize_grounding_uri($posterRaw);
+                if ($safe === null) {
+                    send_json(400, ['error' => 'Poster URL must use https://, http://, or /src/assets/.']);
+                }
+                $posterPath = $safe;
+            }
+        }
+        $genreIds = array_values(array_unique(array_filter(array_map('intval', is_array($body['genreIds'] ?? null) ? $body['genreIds'] : []), static fn($id) => $id > 0)));
+        if ($title === '' || $director === '' || $year < 1888 || $year > 2030 || $runtime < 1 || $country === '' || strlen($overview) < 10 || count($genreIds) === 0) {
+            send_json(400, ['error' => 'Please complete all required film accession fields and select at least one genre.']);
+        }
+        $upd = $pdo->prepare(
+            'UPDATE movies SET title = ?, overview = ?, release_year = ?, director = ?, runtime_min = ?, country = ?, poster_path = ?, vote_avg = ?, motif = ?, visual_note = ? WHERE id = ?'
+        );
+        $upd->execute([$title, $overview, $year, $director, $runtime, $country, $posterPath, $voteAvg, $motif, $visualNote, $movieId]);
+        $pdo->prepare('DELETE FROM movie_genres WHERE movie_id = ?')->execute([$movieId]);
+        $mgIns = $pdo->prepare('INSERT IGNORE INTO movie_genres (movie_id, genre_id) VALUES (?, ?)');
+        foreach ($genreIds as $gid) {
+            $mgIns->execute([$movieId, $gid]);
+        }
+        $mStmt = $pdo->prepare('SELECT * FROM movies WHERE id = ? LIMIT 1');
+        $mStmt->execute([$movieId]);
+        $row = $mStmt->fetch();
+        if (!$row) {
+            send_json(404, ['error' => 'Film accession not found.']);
+        }
+        $hydrated = hydrate_movies($pdo, [$row], null);
+        send_json(200, ['movie' => $hydrated[0]]);
+    }
+
+    // DELETE /api/admin/movies/:id
+    if ($method === 'DELETE' && preg_match('#^admin/movies/(\\d+)$#', $route, $m)) {
+        require_admin_auth($pdo, true);
+        $movieId = (int) $m[1];
+        $del = $pdo->prepare('DELETE FROM movies WHERE id = ?');
+        $del->execute([$movieId]);
+        if ($del->rowCount() === 0) {
+            send_json(404, ['error' => 'Film accession not found.']);
+        }
+        send_json(200, ['ok' => true, 'id' => $movieId]);
+    }
+
     send_json(404, ['error' => 'Endpoint not found.']);
 } catch (Throwable $e) {
     send_json(500, ['error' => 'An unexpected server error occurred.']);
@@ -1286,33 +2105,65 @@ try {
 
 const XAMPP_SETUP_MD = `# Watchlistd — Local XAMPP Hosting Guide
 
-This folder (\`xampp-htdocs/\`) is a complete, self-contained **Apache + PHP 8 + MySQL** deployment bundle for running **Watchlistd** locally via XAMPP.
+This folder (\`xampp-htdocs/\`) is a complete, self-contained **Apache + PHP (7.4 / 8.x) + MySQL** deployment bundle for running **Watchlistd** locally via XAMPP.
 
 ## Prerequisites
-- **XAMPP** (Apache + MySQL/MariaDB + PHP 8.1+ with \`pdo_mysql\` and \`curl\` enabled)
+- **XAMPP** (Apache + MySQL/MariaDB + PHP 7.4 or 8.x with \`pdo_mysql\` and \`curl\` enabled)
 
 ## Setup Steps
 
 1. **Copy into \`htdocs\`**
-   Copy the entire contents of \`xampp-htdocs/\` into a new folder inside your XAMPP web root:
+   Copy the contents of \`xampp-htdocs/\` into a folder inside your XAMPP web root:
    - Windows: \`C:\\xampp\\htdocs\\watchlistd\\\`
    - macOS: \`/Applications/XAMPP/xamppfiles/htdocs/watchlistd/\`
    - Linux: \`/opt/lampp/htdocs/watchlistd/\`
+   *(If you extracted the entire repository into \`htdocs/watchlistd/\`, visiting \`http://localhost/watchlistd/\` will automatically redirect to \`/watchlistd/xampp-htdocs/\` via the root \`index.php\`.)*
 
 2. **Start Apache & MySQL and Import the Database**
    - Open the **XAMPP Control Panel** and start **Apache** and **MySQL**.
    - Visit \`http://localhost/phpmyadmin/\`.
-   - Click **Import**, choose \`database/watchlistd_mysql.sql\` from your \`watchlistd\` folder, and click **Go**.
+   - Click **Import**, choose \`database/watchlistd_mysql.sql\`, and click **Go**.
    - This creates the \`watchlistd\` database and seeds all **14 genres** and **216 curated films**.
 
-3. **Configure Database & Optional Cinema Concierge Key**
-   - Open \`api/config.php\`.
-   - Default credentials (\`127.0.0.1\`, port \`3306\`, database \`watchlistd\`, user \`root\`, empty password) match a fresh XAMPP installation.
-   - To enable live Google Search-grounded replies in the **Cinema Concierge** drawer locally, set your server-side \`gemini_api_key\` inside \`api/config.php\` (never exposed to browsers; \`.htaccess\` blocks HTTP access to \`api/config.php\`).
+3. **Verify the API & Configure MySQL (if needed)**
+   - Visit \`http://localhost/watchlistd/api/health\` (or \`http://localhost/watchlistd/xampp-htdocs/api/health\`).
+   - You should see \`{"status":"ok","database":"mysql-xampp","movies":216}\`.
+   - If your XAMPP MySQL uses a non-default port (such as \`3307\`) or a root password, update \`api/config.php\`.
 
 4. **Open Watchlistd**
-   - Navigate to \`http://localhost/watchlistd/\` in your browser.
-   - Ensure Apache \`mod_rewrite\` and \`AllowOverride All\` are enabled in \`httpd.conf\` (enabled by default in XAMPP).
+   - Navigate to \`http://localhost/watchlistd/\` in your browser (use \`localhost\`, not \`127.0.0.1\`).
+   - To establish your local administrator account on a fresh MySQL database, visit \`/admin\` and claim \`admin@adtu\` with your chosen password.
+
+5. **Google Sign-In (\`auth/unauthorized-domain\`) in XAMPP**
+   - Email & Password registration/sign-in works immediately with local MySQL without Firebase.
+   - If clicking **Continue with Google** shows \`auth/unauthorized-domain\`:
+     1. Ensure you are visiting \`http://localhost/...\` (not \`127.0.0.1\`).
+     2. In **Firebase Console → Authentication → Settings → Authorized domains**, add \`localhost\` (and \`127.0.0.1\` if needed), **or** paste your own Firebase Web App config into \`firebase-local.js\` and set matching \`firebase_project_id\` in \`api/config.php\`.
+     3. To hide the Google button on XAMPP and use MySQL email/password auth only, set \`window.__WATCHLISTD_DISABLE_GOOGLE_AUTH__ = true;\` in \`firebase-local.js\`.
+`;
+
+const FIREBASE_LOCAL_JS = `/**
+ * Optional local XAMPP Firebase override for Watchlistd.
+ *
+ * Option A — Use your own Firebase project (where "localhost" is authorized):
+ *   1. Uncomment window.__WATCHLISTD_FIREBASE_CONFIG__ below and paste your
+ *      Firebase Web App config from Firebase Console -> Project Settings.
+ *   2. Update 'firebase_project_id' in api/config.php to the same projectId.
+ *
+ * Option B — Use local XAMPP MySQL Email/Password auth only:
+ *   Set window.__WATCHLISTD_DISABLE_GOOGLE_AUTH__ = true;
+ */
+
+// window.__WATCHLISTD_DISABLE_GOOGLE_AUTH__ = false;
+
+/*
+window.__WATCHLISTD_FIREBASE_CONFIG__ = {
+  apiKey: "YOUR_FIREBASE_WEB_API_KEY",
+  authDomain: "YOUR_PROJECT.firebaseapp.com",
+  projectId: "YOUR_PROJECT_ID",
+  appId: "YOUR_APP_ID"
+};
+*/
 `;
 
 function main(): void {
@@ -1329,14 +2180,41 @@ function main(): void {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.cpSync(DIST_DIR, OUT_DIR, { recursive: true });
 
+  const xamppIndexPath = path.join(OUT_DIR, 'index.html');
+  if (fs.existsSync(xamppIndexPath)) {
+    const html = fs.readFileSync(xamppIndexPath, 'utf8');
+    if (!html.includes('./firebase-local.js')) {
+      const injected = html.replace(
+        '<script type="module"',
+        '<script src="./firebase-local.js"></script>\n    <script type="module"'
+      );
+      fs.writeFileSync(xamppIndexPath, injected, 'utf8');
+    }
+  }
+
   const apiDir = path.join(OUT_DIR, 'api');
   const dbDir = path.join(OUT_DIR, 'database');
   fs.mkdirSync(apiDir, { recursive: true });
   fs.mkdirSync(dbDir, { recursive: true });
 
+  let firebaseProjectId = '';
+  const fbConfigPath = path.join(ROOT_DIR, 'firebase-applet-config.json');
+  if (fs.existsSync(fbConfigPath)) {
+    try {
+      const fbJson = JSON.parse(fs.readFileSync(fbConfigPath, 'utf8'));
+      if (typeof fbJson.projectId === 'string' && fbJson.projectId !== 'remixed-project-id') {
+        firebaseProjectId = fbJson.projectId;
+      }
+    } catch {
+      // Ignore malformed optional Firebase config
+    }
+  }
+  const configPhpContent = buildConfigPhpContent(firebaseProjectId);
+
   fs.writeFileSync(path.join(OUT_DIR, '.htaccess'), HTACCESS_CONTENT, 'utf8');
-  fs.writeFileSync(path.join(apiDir, 'config.example.php'), CONFIG_PHP_CONTENT, 'utf8');
-  fs.writeFileSync(path.join(apiDir, 'config.php'), CONFIG_PHP_CONTENT, 'utf8');
+  fs.writeFileSync(path.join(OUT_DIR, 'firebase-local.js'), FIREBASE_LOCAL_JS, 'utf8');
+  fs.writeFileSync(path.join(apiDir, 'config.example.php'), configPhpContent, 'utf8');
+  fs.writeFileSync(path.join(apiDir, 'config.php'), configPhpContent, 'utf8');
   fs.writeFileSync(path.join(apiDir, 'db.php'), DB_PHP_CONTENT, 'utf8');
   fs.writeFileSync(path.join(apiDir, 'index.php'), API_INDEX_PHP, 'utf8');
   fs.writeFileSync(

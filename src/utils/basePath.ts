@@ -13,6 +13,7 @@ const KNOWN_ROUTE_PREFIXES = [
   '/about',
   '/contact',
   '/accessibility',
+  '/admin',
 ];
 
 export function detectBasePathFromLocation(pathname: string): string {
@@ -38,14 +39,14 @@ export function detectBasePathFromLocation(pathname: string): string {
     }
   }
 
-  // If served directly from a subfolder like /watchlistd or /watchlistd/index.html
+  // If served directly from a subfolder like /watchlistd/index.html or /watchlistd/xampp-htdocs/index.html
   if (clean.endsWith('/index.html')) {
     const dir = clean.slice(0, -'/index.html'.length);
     return dir === '/' ? '' : dir;
   }
 
-  // Single subfolder segment (e.g. /watchlistd inside XAMPP htdocs)
-  if (/^\/[^/]+$/.test(clean)) {
+  // Subfolder deployment inside XAMPP htdocs (e.g. /watchlistd or /watchlistd/xampp-htdocs)
+  if (clean.startsWith('/') && !clean.includes('.')) {
     return clean;
   }
 

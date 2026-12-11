@@ -1,0 +1,162 @@
+/* ==========================================================================
+   watchlistd — Minimalist Claymorphism Cinema Design Tokens (Pure CSS3)
+   Restrained 3-Neutral Matte Clay Palette + Whisper of Antique Cinema Brass
+   ========================================================================== */
+
+:root {
+  /* Typography */
+  --font-display: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Tactile Clay Motion */
+  --ease-clay: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 160ms;
+  --dur-base: 240ms;
+  --dur-slow: 360ms;
+
+  /* Layout & Nested Radius Math */
+  --container-max: 1220px;
+  --prose-max: 60ch;
+  --topbar-height: 76px;
+  --radius-xl: 32px;
+  --radius-lg: 24px;
+  --radius-md: 18px;
+  --radius-sm: 14px;
+  --radius-pill: 999px;
+
+  /* Default: Minimalist Warm Alabaster Clay (Light) */
+  --bg-canvas: #ece7df;
+  --bg-surface: #f7f4ee;
+  --bg-elevated: #fbf9f5;
+  --bg-well: #e3ddd3;
+  --bg-muted: #e3ddd3;
+  --bg-overlay: rgba(28, 26, 24, 0.44);
+  --bg-topbar: rgba(236, 231, 223, 0.86);
+
+  --text-primary: #1f1d1b;
+  --text-secondary: #5c564f;
+  --text-muted: #847d74;
+  --text-inverse: #f7f4ee;
+
+  --border-hairline: rgba(31, 29, 27, 0.06);
+  --border-strong: rgba(31, 29, 27, 0.14);
+
+  --accent-primary: #23211f;
+  --accent-primary-hover: #363330;
+  --accent-gold: #a87d3e;
+  --accent-secondary: #7a5c2e;
+  --accent-terracotta: #9c5238;
+  --accent-success: #2f6c4a;
+  --accent-danger: #b54545;
+
+  /* Authentic Multi-Layer Claymorphism Depth */
+  --clay-shadow-lg:
+    0 22px 44px rgba(31, 29, 27, 0.085),
+    0 8px 18px rgba(31, 29, 27, 0.045),
+    inset 0 2px 5px rgba(255, 255, 255, 0.92),
+    inset 0 -7px 14px rgba(31, 29, 27, 0.055);
+
+  --clay-shadow:
+    0 14px 28px rgba(31, 29, 27, 0.075),
+    0 4px 10px rgba(31, 29, 27, 0.04),
+    inset 0 2px 4px rgba(255, 255, 255, 0.9),
+    inset 0 -5px 10px rgba(31, 29, 27, 0.05);
+
+  --clay-shadow-sm:
+    0 8px 16px rgba(31, 29, 27, 0.065),
+    0 2px 6px rgba(31, 29, 27, 0.035),
+    inset 0 2px 3px rgba(255, 255, 255, 0.88),
+    inset 0 -3px 7px rgba(31, 29, 27, 0.05);
+
+  --clay-shadow-hover:
+    0 20px 38px rgba(31, 29, 27, 0.115),
+    0 7px 16px rgba(31, 29, 27, 0.055),
+    inset 0 2px 5px rgba(255, 255, 255, 0.95),
+    inset 0 -6px 12px rgba(31, 29, 27, 0.055);
+
+  --clay-shadow-dark:
+    0 12px 22px rgba(31, 29, 27, 0.22),
+    0 4px 9px rgba(31, 29, 27, 0.14),
+    inset 0 2px 4px rgba(255, 255, 255, 0.22),
+    inset 0 -5px 10px rgba(0, 0, 0, 0.34);
+
+  --clay-inset:
+    inset 0 4px 9px rgba(31, 29, 27, 0.08),
+    inset 0 -2px 5px rgba(255, 255, 255, 0.85);
+
+  --clay-inset-sm:
+    inset 0 2px 6px rgba(31, 29, 27, 0.075),
+    inset 0 -2px 4px rgba(255, 255, 255, 0.82);
+
+  --shadow-drawer: -18px 0 44px rgba(31, 29, 27, 0.14);
+  --focus-ring: 0 0 0 3px var(--bg-canvas), 0 0 0 5px var(--accent-gold);
+}
+
+[data-theme="dark"] {
+  /* Velvet Matte Charcoal Clay (Dark Cinema Mode) */
+  --bg-canvas: #161618;
+  --bg-surface: #222225;
+  --bg-elevated: #28282c;
+  --bg-well: #141416;
+  --bg-muted: #2c2c30;
+  --bg-overlay: rgba(8, 8, 10, 0.72);
+  --bg-topbar: rgba(22, 22, 24, 0.88);
+
+  --text-primary: #f3efe7;
+  --text-secondary: #b9b3a9;
+  --text-muted: #847e75;
+  --text-inverse: #1c1b19;
+
+  --border-hairline: rgba(243, 239, 231, 0.07);
+  --border-strong: rgba(243, 239, 231, 0.16);
+
+  --accent-primary: #f1ece3;
+  --accent-primary-hover: #ffffff;
+  --accent-gold: #d5ab69;
+  --accent-secondary: #d5ab69;
+  --accent-terracotta: #d97c5c;
+  --accent-success: #5fb88b;
+  --accent-danger: #e27070;
+
+  --clay-shadow-lg:
+    0 22px 46px rgba(0, 0, 0, 0.48),
+    0 8px 18px rgba(0, 0, 0, 0.32),
+    inset 0 2px 4px rgba(255, 255, 255, 0.085),
+    inset 0 -7px 14px rgba(0, 0, 0, 0.42);
+
+  --clay-shadow:
+    0 14px 28px rgba(0, 0, 0, 0.42),
+    0 4px 10px rgba(0, 0, 0, 0.28),
+    inset 0 2px 4px rgba(255, 255, 255, 0.075),
+    inset 0 -5px 10px rgba(0, 0, 0, 0.38);
+
+  --clay-shadow-sm:
+    0 8px 16px rgba(0, 0, 0, 0.36),
+    0 2px 6px rgba(0, 0, 0, 0.24),
+    inset 0 1.5px 3px rgba(255, 255, 255, 0.08),
+    inset 0 -3px 7px rgba(0, 0, 0, 0.34);
+
+  --clay-shadow-hover:
+    0 20px 40px rgba(0, 0, 0, 0.56),
+    0 8px 18px rgba(0, 0, 0, 0.34),
+    inset 0 2px 5px rgba(255, 255, 255, 0.11),
+    inset 0 -6px 12px rgba(0, 0, 0, 0.44);
+
+  --clay-shadow-dark:
+    0 12px 24px rgba(0, 0, 0, 0.42),
+    0 4px 10px rgba(0, 0, 0, 0.26),
+    inset 0 2px 4px rgba(255, 255, 255, 0.92),
+    inset 0 -5px 10px rgba(31, 29, 27, 0.14);
+
+  --clay-inset:
+    inset 0 4px 10px rgba(0, 0, 0, 0.52),
+    inset 0 -2px 5px rgba(255, 255, 255, 0.055);
+
+  --clay-inset-sm:
+    inset 0 2px 6px rgba(0, 0, 0, 0.46),
+    inset 0 -1.5px 4px rgba(255, 255, 255, 0.045);
+
+  --shadow-drawer: -18px 0 48px rgba(0, 0, 0, 0.62);
+  --focus-ring: 0 0 0 3px var(--bg-canvas), 0 0 0 5px var(--accent-gold);
+}

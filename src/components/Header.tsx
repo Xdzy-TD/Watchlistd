@@ -17,6 +17,10 @@ const NAV_LINKS = [
 
 export function Header({ currentPath, user, onNavigate }: HeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const navLinks =
+    user?.role === 'admin'
+      ? [...NAV_LINKS, { label: 'Admin', href: '/admin' }]
+      : NAV_LINKS;
 
   const handleLinkClick = (
     e: React.MouseEvent<HTMLAnchorElement>,
@@ -42,7 +46,7 @@ export function Header({ currentPath, user, onNavigate }: HeaderProps) {
           aria-label="Primary navigation"
           className="hidden md:flex items-center gap-8"
         >
-          {NAV_LINKS.map((item) => {
+          {navLinks.map((item) => {
             const active =
               item.href === '/'
                 ? currentPath === '/'
@@ -96,7 +100,7 @@ export function Header({ currentPath, user, onNavigate }: HeaderProps) {
           className="border-t border-[#DDD7CC] bg-[#F7F4EE] px-6 py-4 md:hidden dark:border-[#2B518A] dark:bg-[#102B54]"
         >
           <div className="flex flex-col gap-3">
-            {NAV_LINKS.map((item) => {
+            {navLinks.map((item) => {
               const active =
                 item.href === '/'
                   ? currentPath === '/'

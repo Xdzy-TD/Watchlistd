@@ -1,9 +1,5 @@
 # Watchlistd Apache Configuration for XAMPP htdocs
-Options -Indexes -MultiViews
-RewriteEngine On
-
-# Pass Authorization header to PHP for Bearer session tokens
-RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+DirectoryIndex index.html
 
 # Security Headers
 <IfModule mod_headers.c>
@@ -19,18 +15,29 @@ RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 <FilesMatch "\.(sql|env|bak|log)$">
   Require all denied
 </FilesMatch>
-RewriteRule ^database/ - [F,L]
 
-# Route all /api/* requests to PHP REST router
-RewriteRule ^api/(.*)$ api/index.php?route=$1 [QSA,L]
+<IfModule mod_rewrite.c>
+  RewriteEngine On
 
-# Resolve relative Vite asset bundles cleanly even on deep SPA routes (e.g. /watchlistd/movie/42)
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^.+/(assets/.+)$ $1 [L]
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^.+/(src/assets/.+)$ $1 [L]
+  # Pass Authorization header to PHP for Bearer session tokens
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-# SPA fallback: serve index.html for client-side routes
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^ index.html [L]
+  # Block direct access to SQL dump folder
+  RewriteRule ^database/ - [F,L]
+
+  # Route all /api/* requests to PHP REST router
+  RewriteRule ^api/(.*)$ api/index.php?route=$1 [QSA,L]
+
+  # Resolve relative Vite asset bundles cleanly even on deep SPA routes (e.g. /watchlistd/movie/42)
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^.+/(assets/.+)$ $1 [L]
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^.+/(src/assets/.+)$ $1 [L]
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^.+/(firebase-local.js)$ $1 [L]
+
+  # SPA fallback: serve index.html for client-side routes
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^ index.html [L]
+</IfModule>

@@ -96,6 +96,7 @@ export interface UserAccount {
   id: number;
   email: string;
   display_name: string;
+  role?: 'admin' | 'member';
   email_verified_at: string | null;
   created_at: string;
   ratings_count: number;
@@ -144,3 +145,55 @@ export interface RecommendationsPayload {
   genres: Genre[];
   authenticated: boolean;
 }
+
+export interface AdminUserRecord {
+  id: number;
+  email: string;
+  display_name: string;
+  role: 'admin' | 'member';
+  auth_provider: 'google' | 'password';
+  email_verified: boolean;
+  ratings_count: number;
+  created_at: string;
+}
+
+export interface AdminRatingRecord {
+  user_id: number;
+  user_email: string;
+  user_display_name: string;
+  movie_id: number;
+  movie_title: string;
+  movie_year: number;
+  rating: number;
+  rated_at: string;
+}
+
+export interface AdminOverviewResponse {
+  metrics: {
+    moviesCount: number;
+    directorsCount: number;
+    genresCount: number;
+    usersCount: number;
+    ratingsCount: number;
+    chatMessagesCount: number;
+    averageRating: number | null;
+  };
+  genreBreakdown: Array<{ id: number; name: string; count: number }>;
+  recentRatings: AdminRatingRecord[];
+  genres: Genre[];
+}
+
+export interface AdminMoviePayload {
+  title: string;
+  director: string;
+  release_year: number;
+  runtime_min: number;
+  country: string;
+  overview: string;
+  visual_note?: string;
+  poster_path?: string | null;
+  motif?: PosterMotif;
+  vote_avg?: number;
+  genreIds: number[];
+}
+

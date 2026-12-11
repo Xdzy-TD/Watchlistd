@@ -1,7 +1,12 @@
 import type {
+  AdminMoviePayload,
+  AdminOverviewResponse,
+  AdminRatingRecord,
+  AdminUserRecord,
   ChatMessageRecord,
   ChatPageContext,
   GroundingSource,
+  Movie,
   MovieDetail,
   PaginatedMoviesResponse,
   RecommendationsPayload,
@@ -32,9 +37,10 @@ export function clearAuthTokens(): void {
 }
 
 async function resolveBearerToken(): Promise<string | null> {
+  if (inMemorySessionToken) return inMemorySessionToken;
   const firebaseToken = await getFirebaseIdToken();
   if (firebaseToken) return firebaseToken;
-  return inMemorySessionToken;
+  return null;
 }
 
 async function request<T>(
@@ -265,4 +271,123 @@ export const api = {
     clearAuthTokens();
     return res;
   },
+
+  async adminStatus(): Promise<{
+    initialized: boolean;
+    isAdmin: boolean;
+    username: string | null;
+  }> {
+    return request('/api/admin/status');
+  },
+
+  async adminBootstrap(payload: {
+    username: string;
+    password: string;
+  }): Promise<{ user: UserAccount; csrfToken: string; sessionToken: string }> {
+    const res = await request<{
+      user: UserAccount;
+      csrfToken: string;
+      sessionToken: string;
+    }>('/api/admin/bootstrap', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setAuthTokens(res.sessionToken, res.csrfToken);
+    return res;
+  },
+
+  async adminLogin(payload: {
+    username: string;
+    password: string;
+  }): Promise<{ user: UserAccount; csrfToken: string; sessionToken: string }> {
+    const res = await request<{
+      user: UserAccount;
+      csrfToken: string;
+      sessionToken: string;
+    }>('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setAuthTokens(res.sessionToken, res.csrfToken);
+    return res;
+  },
+
+  async adminLogout(): Promise<{ ok: boolean }> {
+    const res = await request<{ ok: boolean }>('/api/admin/logout', {
+      method: 'POST',
+    });
+    clearAuthTokens();
+    return res;
+  },
+
+  async adminChangePassword(payload: {
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean; message: string; csrfToken: string; sessionToken: string }> {
+    const res = await request<{
+      ok: boolean;
+      message: string;
+      csrfToken: string;
+      sessionToken: string;
+    }>('/api/admin/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setAuthTokens(res.sessionToken, res.csrfToken);
+    return res;
+  },
+
+  async adminOverview(): Promise<AdminOverviewResponse> {
+    return request<AdminOverviewResponse>('/api/admin/overview');
+  },
+
+  async adminListUsers(): Promise<{ users: AdminUserRecord[] }> {
+    return request<{ users: AdminUserRecord[] }>('/api/admin/users');
+  },
+
+  async adminDeleteUser(userId: number): Promise<{ ok: boolean; id: number }> {
+    return request(`/api/admin/users/${userId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async adminListRatings(): Promise<{ ratings: AdminRatingRecord[] }> {
+    return request<{ ratings: AdminRatingRecord[] }>('/api/admin/ratings');
+  },
+
+  async adminDeleteRating(
+    userId: number,
+    movieId: number
+  ): Promise<{ ok: boolean }> {
+    return request('/api/admin/ratings', {
+      method: 'DELETE',
+      body: JSON.stringify({ userId, movieId }),
+    });
+  },
+
+  async adminCreateMovie(
+    payload: AdminMoviePayload
+  ): Promise<{ movie: Movie }> {
+    return request<{ movie: Movie }>('/api/admin/movies', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async adminUpdateMovie(
+    movieId: number,
+    payload: AdminMoviePayload
+  ): Promise<{ movie: Movie }> {
+    return request<{ movie: Movie }>(`/api/admin/movies/${movieId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async adminDeleteMovie(movieId: number): Promise<{ ok: boolean; id: number }> {
+    return request(`/api/admin/movies/${movieId}`, {
+      method: 'DELETE',
+    });
+  },
 };
+

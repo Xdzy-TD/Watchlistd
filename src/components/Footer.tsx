@@ -13,6 +13,7 @@ const LEGAL_LINKS = [
   { label: 'About & Credits', href: '/about' },
   { label: 'Contact', href: '/contact' },
   { label: 'Accessibility', href: '/accessibility' },
+  { label: 'Admin Portal', href: '/admin' },
 ];
 
 export function Footer({ theme, onToggleTheme, onNavigate }: FooterProps) {

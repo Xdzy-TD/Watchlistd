@@ -6,6 +6,7 @@ import { Header } from './components/Header';
 import { api } from './lib/api';
 import { auth } from './lib/firebase';
 import { AccountPage } from './pages/AccountPage';
+import { AdminPage } from './pages/AdminPage';
 import {
   ForgotPasswordPage,
   LoginPage,
@@ -176,6 +177,8 @@ export default function App() {
       title = 'Contact — watchlistd';
     } else if (pathname === '/accessibility') {
       title = 'Accessibility Statement — watchlistd';
+    } else if (pathname === '/admin') {
+      title = 'Admin Panel — watchlistd';
     } else if (movieMatch) {
       title = 'Film Accession — watchlistd';
     }
@@ -253,6 +256,14 @@ export default function App() {
     content = <ContactPage />;
   } else if (pathname === '/accessibility') {
     content = <AccessibilityPage />;
+  } else if (pathname === '/admin') {
+    content = (
+      <AdminPage
+        user={user}
+        onUserChange={setUser}
+        onNavigate={navigate}
+      />
+    );
   } else {
     content = <NotFoundPage onNavigate={navigate} />;
   }

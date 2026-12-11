@@ -15,6 +15,9 @@ import {
 } from 'drizzle-orm';
 import { CATALOG_MOVIES, GENRES } from '../data/catalog.ts';
 import type {
+  AdminOverviewResponse,
+  AdminRatingRecord,
+  AdminUserRecord,
   ChatMessageRecord,
   DirectorSummary,
   Genre,
@@ -24,6 +27,7 @@ import type {
   PosterMotif,
   UserAccount,
 } from '../types.ts';
+import type { ValidatedAdminMovie } from '../utils/adminValidation.ts';
 import { db } from './index.ts';
 import {
   chatMessages,
@@ -235,6 +239,7 @@ function formatUserAccount(
     id: row.id,
     email: row.email,
     display_name: row.displayName,
+    role: row.role === 'admin' ? 'admin' : 'member',
     email_verified_at: row.emailVerifiedAt
       ? row.emailVerifiedAt.toISOString()
       : null,
@@ -1041,3 +1046,460 @@ export async function deleteUserAccountPg(
     wrapDbError('Account deletion failed', error);
   }
 }
+
+export async function hasAnyAdminUserPg(): Promise<boolean> {
+  try {
+    const [{ total }] = await db
+      .select({ total: count() })
+      .from(users)
+      .where(and(eq(users.role, 'admin'), isNull(users.deletedAt)));
+    return total > 0;
+  } catch (error) {
+    wrapDbError('Admin existence check failed', error);
+  }
+}
+
+export async function findAdminUserByEmailPg(email: string): Promise<{
+  user: UserAccount;
+  passwordHash: string | null;
+} | null> {
+  try {
+    const normalized = email.trim().toLowerCase();
+    const rows = await db
+      .select()
+      .from(users)
+      .where(
+        and(
+          eq(users.email, normalized),
+          eq(users.role, 'admin'),
+          isNull(users.deletedAt)
+        )
+      )
+      .limit(1);
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    const ratingsCount = await getRatingsCountForUser(row.id);
+    return {
+      user: formatUserAccount(row, ratingsCount),
+      passwordHash: row.passwordHash,
+    };
+  } catch (error) {
+    wrapDbError('Admin lookup failed', error);
+  }
+}
+
+export async function bootstrapAdminUserPg(
+  email: string,
+  passwordHash: string
+): Promise<UserAccount | null> {
+  try {
+    const normalized = email.trim().toLowerCase();
+    return await db.transaction(async (tx) => {
+      const [{ existingAdmins }] = await tx
+        .select({ existingAdmins: count() })
+        .from(users)
+        .where(and(eq(users.role, 'admin'), isNull(users.deletedAt)));
+
+      if (existingAdmins > 0) {
+        return null;
+      }
+
+      const [inserted] = await tx
+        .insert(users)
+        .values({
+          email: normalized,
+          displayName: 'Archive Administrator',
+          role: 'admin',
+          passwordHash,
+          emailVerifiedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: users.email,
+          set: {
+            role: 'admin',
+            passwordHash,
+            deletedAt: null,
+            emailVerifiedAt: new Date(),
+          },
+        })
+        .returning();
+
+      return formatUserAccount(inserted, 0);
+    });
+  } catch (error) {
+    wrapDbError('Admin bootstrap failed', error);
+  }
+}
+
+export async function ensureEnvAdminUserPg(
+  email: string
+): Promise<UserAccount> {
+  try {
+    const normalized = email.trim().toLowerCase();
+    const [row] = await db
+      .insert(users)
+      .values({
+        email: normalized,
+        displayName: 'Archive Administrator',
+        role: 'admin',
+        passwordHash: null,
+        emailVerifiedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: users.email,
+        set: {
+          role: 'admin',
+          deletedAt: null,
+          emailVerifiedAt: sql`COALESCE(${users.emailVerifiedAt}, NOW())`,
+        },
+      })
+      .returning();
+    const ratingsCount = await getRatingsCountForUser(row.id);
+    return formatUserAccount(row, ratingsCount);
+  } catch (error) {
+    wrapDbError('Env admin resolution failed', error);
+  }
+}
+
+export async function updateAdminPasswordPg(
+  userId: number,
+  newPasswordHash: string
+): Promise<void> {
+  try {
+    await db.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({ passwordHash: newPasswordHash })
+        .where(and(eq(users.id, userId), eq(users.role, 'admin')));
+      await tx.delete(sessions).where(eq(sessions.userId, userId));
+    });
+  } catch (error) {
+    wrapDbError('Admin password rotation failed', error);
+  }
+}
+
+export async function getAdminOverviewPg(): Promise<AdminOverviewResponse> {
+  try {
+    await ensureCatalogSeeded();
+
+    const [[movieStats], [genreStats], [userStats], [ratingStats], [chatStats]] =
+      await Promise.all([
+        db
+          .select({
+            total: count(),
+            directors: sql<number>`COUNT(DISTINCT ${movies.director})::int`,
+          })
+          .from(movies),
+        db.select({ total: count() }).from(genres),
+        db
+          .select({ total: count() })
+          .from(users)
+          .where(isNull(users.deletedAt)),
+        db
+          .select({
+            total: count(),
+            avg: sql<number | null>`ROUND(AVG(${ratings.rating})::numeric, 2)::float`,
+          })
+          .from(ratings),
+        db.select({ total: count() }).from(chatMessages),
+      ]);
+
+    const genreRows = await db
+      .select({
+        id: genres.id,
+        tmdb_id: genres.tmdbId,
+        name: genres.name,
+      })
+      .from(genres)
+      .orderBy(asc(genres.name));
+
+    const genreCountRows = await db
+      .select({
+        id: genres.id,
+        name: genres.name,
+        total: count(movieGenres.movieId),
+      })
+      .from(genres)
+      .leftJoin(movieGenres, eq(genres.id, movieGenres.genreId))
+      .groupBy(genres.id, genres.name)
+      .orderBy(desc(count(movieGenres.movieId)), asc(genres.name));
+
+    const recentRatingRows = await db
+      .select({
+        userId: ratings.userId,
+        userEmail: users.email,
+        userDisplayName: users.displayName,
+        movieId: ratings.movieId,
+        movieTitle: movies.title,
+        movieYear: movies.releaseYear,
+        rating: ratings.rating,
+        ratedAt: ratings.ratedAt,
+      })
+      .from(ratings)
+      .innerJoin(users, eq(ratings.userId, users.id))
+      .innerJoin(movies, eq(ratings.movieId, movies.id))
+      .orderBy(desc(ratings.ratedAt))
+      .limit(20);
+
+    return {
+      metrics: {
+        moviesCount: movieStats?.total ?? 0,
+        directorsCount: movieStats?.directors ?? 0,
+        genresCount: genreStats?.total ?? 0,
+        usersCount: userStats?.total ?? 0,
+        ratingsCount: ratingStats?.total ?? 0,
+        chatMessagesCount: chatStats?.total ?? 0,
+        averageRating: ratingStats?.avg ?? null,
+      },
+      genreBreakdown: genreCountRows.map((g) => ({
+        id: g.id,
+        name: g.name,
+        count: g.total,
+      })),
+      recentRatings: recentRatingRows.map((r) => ({
+        user_id: r.userId,
+        user_email: r.userEmail,
+        user_display_name: r.userDisplayName,
+        movie_id: r.movieId,
+        movie_title: r.movieTitle,
+        movie_year: r.movieYear,
+        rating: r.rating,
+        rated_at: r.ratedAt.toISOString(),
+      })),
+      genres: genreRows,
+    };
+  } catch (error) {
+    wrapDbError('Admin overview query failed', error);
+  }
+}
+
+export async function listAdminUsersPg(): Promise<AdminUserRecord[]> {
+  try {
+    const rows = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        displayName: users.displayName,
+        role: users.role,
+        uid: users.uid,
+        emailVerifiedAt: users.emailVerifiedAt,
+        createdAt: users.createdAt,
+        ratingsCount: count(ratings.movieId),
+      })
+      .from(users)
+      .leftJoin(ratings, eq(users.id, ratings.userId))
+      .where(isNull(users.deletedAt))
+      .groupBy(users.id)
+      .orderBy(desc(users.createdAt));
+
+    return rows.map((row) => ({
+      id: row.id,
+      email: row.email,
+      display_name: row.displayName,
+      role: row.role === 'admin' ? 'admin' : 'member',
+      auth_provider: row.uid ? 'google' : 'password',
+      email_verified: Boolean(row.emailVerifiedAt),
+      ratings_count: row.ratingsCount,
+      created_at: row.createdAt.toISOString(),
+    }));
+  } catch (error) {
+    wrapDbError('Admin users query failed', error);
+  }
+}
+
+export async function deleteMemberByAdminPg(
+  targetUserId: number,
+  actingAdminId: number
+): Promise<{ deleted: boolean; reason?: string }> {
+  try {
+    if (targetUserId === actingAdminId) {
+      return {
+        deleted: false,
+        reason: 'The active administrator account cannot be removed.',
+      };
+    }
+
+    const rows = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.id, targetUserId), isNull(users.deletedAt)))
+      .limit(1);
+
+    if (rows.length === 0) {
+      return { deleted: false, reason: 'Member account not found.' };
+    }
+
+    if (rows[0].role === 'admin') {
+      return {
+        deleted: false,
+        reason: 'Administrator accounts cannot be removed from this panel.',
+      };
+    }
+
+    await deleteUserAccountPg(rows[0].id, rows[0].email);
+    return { deleted: true };
+  } catch (error) {
+    wrapDbError('Admin member deletion failed', error);
+  }
+}
+
+export async function listAdminRatingsPg(): Promise<AdminRatingRecord[]> {
+  try {
+    const rows = await db
+      .select({
+        userId: ratings.userId,
+        userEmail: users.email,
+        userDisplayName: users.displayName,
+        movieId: ratings.movieId,
+        movieTitle: movies.title,
+        movieYear: movies.releaseYear,
+        rating: ratings.rating,
+        ratedAt: ratings.ratedAt,
+      })
+      .from(ratings)
+      .innerJoin(users, eq(ratings.userId, users.id))
+      .innerJoin(movies, eq(ratings.movieId, movies.id))
+      .orderBy(desc(ratings.ratedAt))
+      .limit(100);
+
+    return rows.map((r) => ({
+      user_id: r.userId,
+      user_email: r.userEmail,
+      user_display_name: r.userDisplayName,
+      movie_id: r.movieId,
+      movie_title: r.movieTitle,
+      movie_year: r.movieYear,
+      rating: r.rating,
+      rated_at: r.ratedAt.toISOString(),
+    }));
+  } catch (error) {
+    wrapDbError('Admin ratings query failed', error);
+  }
+}
+
+export async function deleteRatingByAdminPg(
+  userId: number,
+  movieId: number
+): Promise<boolean> {
+  try {
+    const removed = await db
+      .delete(ratings)
+      .where(and(eq(ratings.userId, userId), eq(ratings.movieId, movieId)))
+      .returning({ movieId: ratings.movieId });
+    return removed.length > 0;
+  } catch (error) {
+    wrapDbError('Admin rating deletion failed', error);
+  }
+}
+
+export async function createMovieByAdminPg(
+  data: ValidatedAdminMovie
+): Promise<Movie> {
+  try {
+    await ensureCatalogSeeded();
+    const createdRow = await db.transaction(async (tx) => {
+      const [maxIds] = await tx
+        .select({
+          maxId: sql<number>`COALESCE(MAX(${movies.id}), 0)::int`,
+          maxTmdbId: sql<number>`COALESCE(MAX(${movies.tmdbId}), 900000)::int`,
+        })
+        .from(movies);
+
+      const nextId = (maxIds?.maxId ?? 0) + 1;
+      const nextTmdbId = Math.max(900000, (maxIds?.maxTmdbId ?? 900000)) + 1;
+
+      const [inserted] = await tx
+        .insert(movies)
+        .values({
+          id: nextId,
+          tmdbId: nextTmdbId,
+          title: data.title,
+          releaseYear: data.release_year,
+          overview: data.overview,
+          posterPath: data.poster_path,
+          director: data.director,
+          runtimeMin: data.runtime_min,
+          country: data.country,
+          motif: data.motif,
+          paletteJson: JSON.stringify(['#102B54', '#1E4680', '#E6C690']),
+          visualNote: data.visual_note,
+          popularity: 72.0,
+          voteAvg: data.vote_avg,
+          voteCount: 1,
+        })
+        .returning();
+
+      await tx.insert(movieGenres).values(
+        data.genreIds.map((genreId) => ({
+          movieId: inserted.id,
+          genreId,
+        }))
+      );
+
+      return inserted;
+    });
+
+    const [hydrated] = await hydratePgMovies([createdRow], null);
+    return hydrated;
+  } catch (error) {
+    wrapDbError('Admin movie creation failed', error);
+  }
+}
+
+export async function updateMovieByAdminPg(
+  movieId: number,
+  data: ValidatedAdminMovie
+): Promise<Movie | null> {
+  try {
+    await ensureCatalogSeeded();
+    const updatedRow = await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(movies)
+        .set({
+          title: data.title,
+          releaseYear: data.release_year,
+          overview: data.overview,
+          posterPath: data.poster_path,
+          director: data.director,
+          runtimeMin: data.runtime_min,
+          country: data.country,
+          motif: data.motif,
+          visualNote: data.visual_note,
+          voteAvg: data.vote_avg,
+        })
+        .where(eq(movies.id, movieId))
+        .returning();
+
+      if (!updated) return null;
+
+      await tx.delete(movieGenres).where(eq(movieGenres.movieId, movieId));
+      await tx.insert(movieGenres).values(
+        data.genreIds.map((genreId) => ({
+          movieId,
+          genreId,
+        }))
+      );
+
+      return updated;
+    });
+
+    if (!updatedRow) return null;
+    const [hydrated] = await hydratePgMovies([updatedRow], null);
+    return hydrated;
+  } catch (error) {
+    wrapDbError('Admin movie update failed', error);
+  }
+}
+
+export async function deleteMovieByAdminPg(movieId: number): Promise<boolean> {
+  try {
+    const deleted = await db
+      .delete(movies)
+      .where(eq(movies.id, movieId))
+      .returning({ id: movies.id });
+    return deleted.length > 0;
+  } catch (error) {
+    wrapDbError('Admin movie deletion failed', error);
+  }
+}
+

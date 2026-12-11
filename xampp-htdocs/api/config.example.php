@@ -13,6 +13,9 @@ return [
     'db_name' => getenv('DB_NAME') ?: 'watchlistd',
     'db_user' => getenv('DB_USER') ?: 'root',
     'db_pass' => getenv('DB_PASS') !== false ? (string) getenv('DB_PASS') : '',
+    'firebase_project_id' => getenv('FIREBASE_PROJECT_ID') ?: 'nifty-inkwell-hc43l',
     'gemini_api_key' => getenv('GEMINI_API_KEY') ?: '',
     'gemini_model' => 'gemini-4-hydrogen',
+    'admin_username' => getenv('ADMIN_USERNAME') ?: '',
+    'admin_password' => getenv('ADMIN_PASSWORD') ?: '',
 ];

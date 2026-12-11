@@ -3,29 +3,41 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import {
+  bootstrapAdminUserPg,
   clearChatHistoryPg,
   clearFailedLoginsPg,
   consumePasswordResetPg,
+  createMovieByAdminPg,
   createPasswordResetPg,
   createPasswordUserPg,
   createSessionPg,
+  deleteMemberByAdminPg,
+  deleteMovieByAdminPg,
+  deleteRatingByAdminPg,
   deleteRatingPg,
   deleteSessionByHashPg,
   deleteUserAccountPg,
+  ensureEnvAdminUserPg,
+  findAdminUserByEmailPg,
   findUserByEmailPg,
+  getAdminOverviewPg,
   getChatHistoryPg,
   getExportDataPg,
   getMovieDetailPg,
   getRatingsCountForUser,
   getRecommendationsDataPg,
   getUserRatingsPg,
+  hasAnyAdminUserPg,
   isLoginRateLimitedPg,
+  listAdminRatingsPg,
+  listAdminUsersPg,
   listMoviesPg,
   markEmailVerifiedPg,
   recordFailedLoginPg,
   saveChatExchangePg,
+  updateAdminPasswordPg,
+  updateMovieByAdminPg,
   upsertRatingPg,
 } from './src/db/repository.ts';
 import {
@@ -38,9 +50,16 @@ import {
   resolveAuthContext,
   setSessionCookie,
   sha256,
+  timingSafeStringEqual,
   verifyCsrfForAuth,
   verifyPassword,
+  type AuthContext,
 } from './src/middleware/auth.ts';
+import {
+  isValidAdminUsername,
+  normalizeAdminUsername,
+  validateAdminMoviePayload,
+} from './src/utils/adminValidation.ts';
 import {
   GeminiServiceError,
   runCinemaConciergeTurn,
@@ -48,7 +67,6 @@ import {
 } from './server/gemini.ts';
 
 const PORT = Number(process.env['PORT']) || 3000;
-const IS_PROD = process.env['NODE_ENV'] === 'production';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -196,7 +214,11 @@ async function startServer() {
         typeof email === 'string' ? email.trim().toLowerCase() : '';
       const ip = getClientIp(req);
 
-      if (!EMAIL_RE.test(cleanEmail) || typeof password !== 'string') {
+      if (
+        (!EMAIL_RE.test(cleanEmail) && !isValidAdminUsername(cleanEmail)) ||
+        typeof password !== 'string' ||
+        password.length > 128
+      ) {
         res.status(400).json({ error: 'Please provide your email and password.' });
         return;
       }
@@ -239,6 +261,7 @@ async function startServer() {
           id: userRow.id,
           email: userRow.email,
           display_name: userRow.displayName,
+          role: userRow.role === 'admin' ? 'admin' : 'member',
           email_verified_at: userRow.emailVerifiedAt
             ? userRow.emailVerifiedAt.toISOString()
             : null,
@@ -687,34 +710,422 @@ async function startServer() {
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Administrator Panel API (Strictly restricted to role === 'admin')
+  // ---------------------------------------------------------------------------
+  app.use('/api/admin', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
+
+  async function requireAdminAuth(
+    req: Request,
+    res: Response,
+    checkCsrf = false
+  ): Promise<AuthContext | null> {
+    const auth = await resolveAuthContext(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Administrator sign-in required.' });
+      return null;
+    }
+    if (auth.user.role !== 'admin') {
+      res.status(403).json({
+        error: 'Access denied. This console is restricted to archive administrators.',
+      });
+      return null;
+    }
+    if (checkCsrf && !verifyCsrfForAuth(req, auth)) {
+      res.status(403).json({ error: 'Invalid security token.' });
+      return null;
+    }
+    return auth;
+  }
+
+  function getEffectiveEnvAdminPassword(): string {
+    const raw = (process.env['ADMIN_PASSWORD'] ?? '').trim();
+    if (!raw || /^(MY_ADMIN_PASSWORD|YOUR_ADMIN_PASSWORD|CHANGE_ME|REPLACE_ME)$/i.test(raw)) {
+      return '';
+    }
+    return raw;
+  }
+
+  app.get('/api/admin/status', async (req, res) => {
+    try {
+      const hasEnvAdmin = getEffectiveEnvAdminPassword().length > 0;
+      const initialized = (await hasAnyAdminUserPg()) || hasEnvAdmin;
+      const auth = await resolveAuthContext(req);
+      const isAdmin = Boolean(auth && auth.user.role === 'admin');
+      res.json({
+        initialized,
+        isAdmin,
+        username: isAdmin ? auth?.user.email ?? null : null,
+      });
+    } catch (error) {
+      sendServerError(res, 'Unable to check administrator status.', error);
+    }
+  });
+
+  app.post('/api/admin/bootstrap', async (req, res) => {
+    try {
+      const envPassword = getEffectiveEnvAdminPassword();
+      if (envPassword.length > 0) {
+        res.status(409).json({
+          error: 'Administrator credentials are already managed via server configuration.',
+        });
+        return;
+      }
+
+      const username = normalizeAdminUsername(req.body?.username);
+      const password =
+        typeof req.body?.password === 'string' ? req.body.password : '';
+
+      if (!isValidAdminUsername(username)) {
+        res.status(400).json({
+          error: 'Enter a valid administrator username (for example, admin@adtu).',
+        });
+        return;
+      }
+      if (password.length < 8 || password.length > 128) {
+        res.status(400).json({
+          error: 'Administrator password must be between 8 and 128 characters.',
+        });
+        return;
+      }
+
+      const passwordHash = hashPassword(password);
+      const created = await bootstrapAdminUserPg(username, passwordHash);
+      if (!created) {
+        res.status(409).json({
+          error: 'Administrator credentials have already been claimed.',
+        });
+        return;
+      }
+
+      const rawToken = generateToken(32);
+      const csrfToken = generateToken(24);
+      const now = Date.now();
+      await createSessionPg(
+        sha256(rawToken),
+        created.id,
+        csrfToken,
+        now,
+        now + SESSION_TTL_MS
+      );
+      setSessionCookie(req, res, rawToken);
+
+      res.status(201).json({
+        user: created,
+        csrfToken,
+        sessionToken: rawToken,
+      });
+    } catch (error) {
+      sendServerError(res, 'Unable to establish administrator credentials.', error);
+    }
+  });
+
+  app.post('/api/admin/login', async (req, res) => {
+    try {
+      const username = normalizeAdminUsername(req.body?.username);
+      const password =
+        typeof req.body?.password === 'string' ? req.body.password : '';
+      const ip = getClientIp(req);
+
+      if (!isValidAdminUsername(username) || !password || password.length > 128) {
+        res.status(400).json({
+          error: 'Enter your administrator username and password.',
+        });
+        return;
+      }
+
+      const windowStart = Date.now() - 15 * 60 * 1000;
+      if (await isLoginRateLimitedPg(`admin:${username}`, ip, windowStart)) {
+        res.status(429).json({
+          error: 'Too many failed administrator attempts. Please wait 15 minutes.',
+        });
+        return;
+      }
+
+      const envPassword = getEffectiveEnvAdminPassword();
+      const envUsername = normalizeAdminUsername(
+        process.env['ADMIN_USERNAME'] || 'admin@adtu'
+      );
+
+      let adminUser = null;
+
+      const record = await findAdminUserByEmailPg(username);
+      if (record && record.passwordHash) {
+        if (verifyPassword(password, record.passwordHash)) {
+          adminUser = record.user;
+        }
+      } else if (envPassword.length > 0 && !(await hasAnyAdminUserPg())) {
+        const userMatches = timingSafeStringEqual(username, envUsername);
+        const passMatches = timingSafeStringEqual(password, envPassword);
+        if (userMatches && passMatches) {
+          adminUser = await ensureEnvAdminUserPg(envUsername);
+        }
+      }
+
+      if (!adminUser) {
+        await recordFailedLoginPg(`admin:${username}`, ip);
+        res.status(401).json({
+          error: 'Invalid administrator username or password.',
+        });
+        return;
+      }
+
+      await clearFailedLoginsPg(`admin:${username}`, ip);
+
+      const rawToken = generateToken(32);
+      const csrfToken = generateToken(24);
+      const now = Date.now();
+      await createSessionPg(
+        sha256(rawToken),
+        adminUser.id,
+        csrfToken,
+        now,
+        now + SESSION_TTL_MS
+      );
+      setSessionCookie(req, res, rawToken);
+
+      res.json({
+        user: adminUser,
+        csrfToken,
+        sessionToken: rawToken,
+      });
+    } catch (error) {
+      sendServerError(res, 'Administrator sign-in failed.', error);
+    }
+  });
+
+  app.post('/api/admin/logout', async (req, res) => {
+    try {
+      const auth = await resolveAuthContext(req);
+      if (auth && !auth.viaFirebase && auth.tokenHash) {
+        if (!verifyCsrfForAuth(req, auth)) {
+          res.status(403).json({ error: 'Invalid security token.' });
+          return;
+        }
+        await deleteSessionByHashPg(auth.tokenHash);
+      }
+      clearSessionCookie(req, res);
+      res.json({ ok: true });
+    } catch (error) {
+      sendServerError(res, 'Unable to sign out of administrator session.', error);
+    }
+  });
+
+  app.post('/api/admin/change-password', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+
+      const currentPassword =
+        typeof req.body?.currentPassword === 'string'
+          ? req.body.currentPassword
+          : '';
+      const newPassword =
+        typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      if (!currentPassword || currentPassword.length > 128) {
+        res.status(400).json({ error: 'Enter your current administrator password.' });
+        return;
+      }
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        res.status(400).json({
+          error: 'New administrator password must be between 8 and 128 characters.',
+        });
+        return;
+      }
+
+      const record = await findAdminUserByEmailPg(auth.user.email);
+      if (!record || !record.passwordHash) {
+        res.status(400).json({
+          error:
+            'Administrator password is managed via server environment configuration.',
+        });
+        return;
+      }
+      if (!verifyPassword(currentPassword, record.passwordHash)) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+
+      const newHash = hashPassword(newPassword);
+      await updateAdminPasswordPg(auth.user.id, newHash);
+
+      const rawToken = generateToken(32);
+      const csrfToken = generateToken(24);
+      const now = Date.now();
+      await createSessionPg(
+        sha256(rawToken),
+        auth.user.id,
+        csrfToken,
+        now,
+        now + SESSION_TTL_MS
+      );
+      setSessionCookie(req, res, rawToken);
+
+      res.json({
+        ok: true,
+        message: 'Administrator password updated and prior sessions revoked.',
+        csrfToken,
+        sessionToken: rawToken,
+      });
+    } catch (error) {
+      sendServerError(res, 'Unable to update administrator password.', error);
+    }
+  });
+
+  app.get('/api/admin/overview', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, false);
+      if (!auth) return;
+      const overview = await getAdminOverviewPg();
+      res.json(overview);
+    } catch (error) {
+      sendServerError(res, 'Unable to load archive overview.', error);
+    }
+  });
+
+  app.get('/api/admin/users', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, false);
+      if (!auth) return;
+      const usersList = await listAdminUsersPg();
+      res.json({ users: usersList });
+    } catch (error) {
+      sendServerError(res, 'Unable to load member directory.', error);
+    }
+  });
+
+  app.delete('/api/admin/users/:id', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+      const targetId = parsePositiveInt(req.params.id);
+      if (!targetId) {
+        res.status(400).json({ error: 'Invalid member identifier.' });
+        return;
+      }
+      const result = await deleteMemberByAdminPg(targetId, auth.user.id);
+      if (!result.deleted) {
+        res.status(400).json({ error: result.reason ?? 'Unable to remove account.' });
+        return;
+      }
+      res.json({ ok: true, id: targetId });
+    } catch (error) {
+      sendServerError(res, 'Unable to delete member account.', error);
+    }
+  });
+
+  app.get('/api/admin/ratings', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, false);
+      if (!auth) return;
+      const items = await listAdminRatingsPg();
+      res.json({ ratings: items });
+    } catch (error) {
+      sendServerError(res, 'Unable to load ratings ledger.', error);
+    }
+  });
+
+  app.delete('/api/admin/ratings', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+      const userId = parsePositiveInt(req.body?.userId);
+      const movieId = parsePositiveInt(req.body?.movieId);
+      if (!userId || !movieId) {
+        res.status(400).json({ error: 'Valid userId and movieId are required.' });
+        return;
+      }
+      await deleteRatingByAdminPg(userId, movieId);
+      res.json({ ok: true, userId, movieId });
+    } catch (error) {
+      sendServerError(res, 'Unable to remove rating.', error);
+    }
+  });
+
+  app.post('/api/admin/movies', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+      const validated = validateAdminMoviePayload(req.body);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+      const movie = await createMovieByAdminPg(validated.data);
+      res.status(201).json({ movie });
+    } catch (error) {
+      sendServerError(res, 'Unable to add film accession.', error);
+    }
+  });
+
+  app.put('/api/admin/movies/:id', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+      const movieId = parsePositiveInt(req.params.id);
+      if (!movieId) {
+        res.status(400).json({ error: 'Invalid film identifier.' });
+        return;
+      }
+      const validated = validateAdminMoviePayload(req.body);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+      const movie = await updateMovieByAdminPg(movieId, validated.data);
+      if (!movie) {
+        res.status(404).json({ error: 'Film accession not found.' });
+        return;
+      }
+      res.json({ movie });
+    } catch (error) {
+      sendServerError(res, 'Unable to update film accession.', error);
+    }
+  });
+
+  app.delete('/api/admin/movies/:id', async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res, true);
+      if (!auth) return;
+      const movieId = parsePositiveInt(req.params.id);
+      if (!movieId) {
+        res.status(400).json({ error: 'Invalid film identifier.' });
+        return;
+      }
+      const deleted = await deleteMovieByAdminPg(movieId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Film accession not found.' });
+        return;
+      }
+      res.json({ ok: true, id: movieId });
+    } catch (error) {
+      sendServerError(res, 'Unable to remove film accession.', error);
+    }
+  });
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'Endpoint not found.' });
   });
 
   const httpServer = http.createServer(app);
+  const publicDir = path.resolve(process.cwd(), 'public');
+  const rootIndexHtml = path.resolve(process.cwd(), 'index.html');
 
-  if (!IS_PROD) {
-    const hmrDisabled = process.env['DISABLE_HMR'] === 'true';
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: hmrDisabled ? false : { server: httpServer },
-      },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      const indexHtml = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexHtml)) {
-        res.sendFile(indexHtml);
-      } else {
-        res.status(404).send('Build output not found.');
-      }
-    });
-  }
+  // Serve pure HTML5, CSS3, Vanilla JS modules, and archival imagery directly
+  app.use('/src/assets/images', express.static(path.join(publicDir, 'assets', 'images')));
+  app.use(express.static(publicDir, { index: false }));
+  app.get('*', (_req, res) => {
+    if (fs.existsSync(rootIndexHtml)) {
+      res.sendFile(rootIndexHtml);
+    } else {
+      res.status(404).send('index.html not found.');
+    }
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`watchlistd running on http://0.0.0.0:${PORT}`);

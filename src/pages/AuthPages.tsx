@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { api } from '../lib/api';
-import { firebaseEnabled, signInWithGoogle } from '../lib/firebase';
+import {
+  firebaseEnabled,
+  formatFirebaseAuthError,
+  signInWithGoogle,
+} from '../lib/firebase';
 import type { UserAccount } from '../types';
 
 interface AuthSuccessHandler {
@@ -27,9 +31,7 @@ export function LoginPage({ onAuthSuccess, onNavigate }: AuthSuccessHandler) {
       onAuthSuccess(res.user);
       onNavigate('/recommendations');
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to sign in with Google.'
-      );
+      setError(formatFirebaseAuthError(err));
     } finally {
       setGoogleSubmitting(false);
     }
@@ -220,11 +222,7 @@ export function RegisterPage({ onAuthSuccess, onNavigate }: AuthSuccessHandler) 
       onAuthSuccess(res.user);
       onNavigate('/recommendations');
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to register with Google.'
-      );
+      setError(formatFirebaseAuthError(err));
     } finally {
       setGoogleSubmitting(false);
     }
