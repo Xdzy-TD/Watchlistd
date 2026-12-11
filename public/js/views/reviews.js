@@ -205,8 +205,8 @@ export function mountReviewsView(root, navigate) {
     el('button', {
       type: 'button',
       className: 'btn btn--outline btn--sm',
-      text: 'Browse Films to Review',
-      onClick: () => navigate('#/'),
+      text: 'Browse Archive to Review',
+      onClick: () => navigate('#/archive'),
     }),
   ]);
 
@@ -245,7 +245,7 @@ export function mountReviewsView(root, navigate) {
             type: 'button',
             className: 'btn btn--primary btn--sm',
             text: 'Explore Films',
-            onClick: () => navigate('#/'),
+            onClick: () => navigate('#/archive'),
           }),
         ])
       );

@@ -676,26 +676,50 @@ svg {
   border-radius: var(--radius-lg);
   background: var(--bg-surface);
   box-shadow: var(--clay-shadow);
-  transition: transform var(--dur-base) var(--ease-clay),
-              box-shadow var(--dur-base) var(--ease-clay);
+  will-change: transform;
+  transition: transform var(--dur-card) var(--ease-clay),
+              box-shadow var(--dur-card) var(--ease-clay),
+              background-color var(--dur-card) var(--ease-clay);
 }
 
-.film-card-trigger:hover .poster-frame {
-  transform: translateY(-5px);
-  box-shadow: var(--clay-shadow-hover);
+.film-card-trigger:hover .poster-frame,
+.film-card-trigger:focus-visible .poster-frame {
+  transform: translateY(-7px);
+  background: var(--bg-elevated);
+  box-shadow: var(--poster-hover-shadow);
 }
 
 .film-card-trigger:active .poster-frame {
-  transform: translateY(-1px) scale(0.99);
+  transform: translateY(-2px) scale(0.985);
+  transition-duration: var(--dur-fast);
 }
 
 .poster-media {
   position: relative;
+  isolation: isolate;
   width: 100%;
   height: 100%;
   border-radius: calc(var(--radius-lg) - 8px);
   overflow: hidden;
   background: var(--bg-well);
+}
+
+.poster-media::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: var(--poster-sheen);
+  opacity: 0;
+  transition: opacity var(--dur-card) var(--ease-clay);
+}
+
+.film-card-trigger:hover .poster-media::after,
+.film-card-trigger:focus-visible .poster-media::after,
+.hero-poster-trigger:hover .poster-media::after,
+.hero-poster-trigger:focus-visible .poster-media::after {
+  opacity: 1;
 }
 
 .poster-media img,
@@ -707,8 +731,32 @@ svg {
 }
 
 .poster-media img {
-  transform: none;
-  transition: opacity var(--dur-base) var(--ease-clay);
+  transform: scale(1);
+  transform-origin: center center;
+  will-change: transform;
+  transition: opacity var(--dur-base) var(--ease-clay),
+              transform var(--dur-zoom) var(--ease-clay),
+              filter var(--dur-card) var(--ease-clay);
+}
+
+.film-card-trigger:hover .poster-media img,
+.film-card-trigger:focus-visible .poster-media img,
+.hero-poster-trigger:hover .poster-media img,
+.hero-poster-trigger:focus-visible .poster-media img,
+.film-card-trigger:hover .poster-fallback,
+.film-card-trigger:focus-visible .poster-fallback,
+.hero-poster-trigger:hover .poster-fallback,
+.hero-poster-trigger:focus-visible .poster-fallback {
+  transform: scale(1.048);
+  filter: brightness(1.04) contrast(1.02);
+}
+
+.film-card-trigger:active .poster-media img,
+.hero-poster-trigger:active .poster-media img,
+.film-card-trigger:active .poster-fallback,
+.hero-poster-trigger:active .poster-fallback {
+  transform: scale(1.022);
+  transition-duration: var(--dur-fast);
 }
 
 .poster-real-img {
@@ -733,6 +781,10 @@ svg {
   justify-content: space-between;
   padding: 1.05rem;
   background: linear-gradient(155deg, var(--bg-elevated) 0%, var(--bg-well) 100%);
+  transform: scale(1);
+  transform-origin: center center;
+  transition: transform var(--dur-zoom) var(--ease-clay),
+              filter var(--dur-card) var(--ease-clay);
   color: var(--text-primary);
 }
 
@@ -790,6 +842,12 @@ svg {
   -webkit-box-orient: vertical;
   overflow: hidden;
   text-align: left;
+  transition: color var(--dur-fast) var(--ease-clay);
+}
+
+.film-card-trigger:hover .film-card-title,
+.film-card-trigger:focus-visible .film-card-title {
+  color: var(--accent-gold);
 }
 
 .film-card-sub {
@@ -1554,6 +1612,32 @@ svg {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+
+  .film-card-trigger:hover .poster-frame,
+  .film-card-trigger:focus-visible .poster-frame,
+  .film-card-trigger:active .poster-frame,
+  .hero-poster-trigger:hover .poster-frame,
+  .hero-poster-trigger:focus-visible .poster-frame,
+  .hero-poster-trigger:active .poster-frame,
+  .review-poster-btn:hover .poster-frame--thumb,
+  .review-poster-btn:focus-visible .poster-frame--thumb,
+  .review-poster-btn:active .poster-frame--thumb,
+  .film-card-trigger:hover .poster-media img,
+  .film-card-trigger:focus-visible .poster-media img,
+  .film-card-trigger:active .poster-media img,
+  .hero-poster-trigger:hover .poster-media img,
+  .hero-poster-trigger:focus-visible .poster-media img,
+  .hero-poster-trigger:active .poster-media img,
+  .review-poster-btn:hover .poster-media img,
+  .review-poster-btn:focus-visible .poster-media img,
+  .film-card-trigger:hover .poster-fallback,
+  .film-card-trigger:focus-visible .poster-fallback,
+  .hero-poster-trigger:hover .poster-fallback,
+  .hero-poster-trigger:focus-visible .poster-fallback,
+  .review-poster-btn:hover .poster-fallback,
+  .review-poster-btn:focus-visible .poster-fallback {
+    transform: none !important;
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -1610,9 +1694,16 @@ svg {
   text-align: left;
 }
 
-.hero-poster-trigger:hover .poster-frame {
-  transform: translateY(-4px);
-  box-shadow: var(--clay-shadow-hover);
+.hero-poster-trigger:hover .poster-frame,
+.hero-poster-trigger:focus-visible .poster-frame {
+  transform: translateY(-7px);
+  background: var(--bg-elevated);
+  box-shadow: var(--poster-hover-shadow);
+}
+
+.hero-poster-trigger:active .poster-frame {
+  transform: translateY(-2px) scale(0.985);
+  transition-duration: var(--dur-fast);
 }
 
 .hero-poster-caption {
@@ -1633,6 +1724,12 @@ svg {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  transition: color var(--dur-fast) var(--ease-clay);
+}
+
+.hero-poster-trigger:hover .hero-poster-title,
+.hero-poster-trigger:focus-visible .hero-poster-title {
+  color: var(--accent-gold);
 }
 
 .hero-poster-meta {
@@ -1724,7 +1821,7 @@ svg {
   display: flex;
   gap: 1.35rem;
   overflow-x: auto;
-  padding: 0.4rem 0.2rem 1rem;
+  padding: 0.75rem 0.35rem 1.25rem;
   scroll-snap-type: x proximity;
   scrollbar-width: thin;
 }
@@ -1805,6 +1902,26 @@ svg {
 .review-poster-btn {
   display: block;
   width: 64px;
+}
+
+.review-poster-btn:hover .poster-frame--thumb,
+.review-poster-btn:focus-visible .poster-frame--thumb {
+  transform: translateY(-3px);
+  background: var(--bg-elevated);
+  box-shadow: var(--poster-hover-shadow);
+}
+
+.review-poster-btn:active .poster-frame--thumb {
+  transform: translateY(-1px) scale(0.98);
+  transition-duration: var(--dur-fast);
+}
+
+.review-poster-btn:hover .poster-media img,
+.review-poster-btn:focus-visible .poster-media img,
+.review-poster-btn:hover .poster-fallback,
+.review-poster-btn:focus-visible .poster-fallback {
+  transform: scale(1.06);
+  filter: brightness(1.04);
 }
 
 .review-head-meta {

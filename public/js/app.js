@@ -7,6 +7,7 @@ import { clear, el } from './dom.js';
 import { initFirebaseAuth } from './firebase-auth.js';
 import { CINEMA_REFLECTIONS } from './quotes.js';
 import { setAuthSession, setConciergeOpen, setTheme, state, subscribe, toggleTheme } from './state.js';
+import { mountArchiveView } from './views/archive.js';
 import { mountAuthView } from './views/auth.js';
 import { mountCatalogueView } from './views/catalogue.js';
 import { initConciergeDrawer } from './views/concierge.js';
@@ -89,6 +90,7 @@ function renderHeader() {
   const route = getCurrentRoute();
   const navItems = [
     { hash: '#/', label: 'Films', active: route === '#/' || route.startsWith('#/film/') },
+    { hash: '#/archive', label: 'Archive', active: route.startsWith('#/archive') },
     { hash: '#/reviews', label: 'Reviews', active: route.startsWith('#/reviews') },
     { hash: '#/recommendations', label: 'For You', active: route.startsWith('#/recommendations') },
     { hash: '#/ratings', label: 'My Ratings', active: route.startsWith('#/ratings') },
@@ -108,7 +110,7 @@ function renderHeader() {
       el('span', { className: 'brand-wordmark', text: 'watchlistd' }),
     ]),
 
-    // Zone 2: Center Navigation (4 clean links, no Admin)
+    // Zone 2: Center Navigation (5 clean links, no Admin)
     el('nav', { className: 'nav-center', 'aria-label': 'Primary navigation' }, navItems.map((item) =>
       el('a', {
         href: item.hash,
@@ -196,6 +198,8 @@ function renderRoute() {
   if (route.startsWith('#/film/')) {
     const id = Number(route.slice('#/film/'.length));
     unmountCurrentView = mountDetailView(main, id, navigate) || null;
+  } else if (route.startsWith('#/archive')) {
+    unmountCurrentView = mountArchiveView(main, navigate) || null;
   } else if (route.startsWith('#/reviews')) {
     unmountCurrentView = mountReviewsView(main, navigate) || null;
   } else if (route.startsWith('#/recommendations')) {
@@ -225,7 +229,7 @@ async function bootstrap() {
 
   if (!window.location.hash && window.location.pathname && window.location.pathname !== '/') {
     const p = window.location.pathname.replace(/^\/+/, '');
-    if (['reviews', 'recommendations', 'ratings', 'auth'].includes(p) || p.startsWith('film/')) {
+    if (['archive', 'reviews', 'recommendations', 'ratings', 'auth'].includes(p) || p.startsWith('film/')) {
       window.history.replaceState(null, '', `/#/${p}`);
     }
   }

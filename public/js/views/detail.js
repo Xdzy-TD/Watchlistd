@@ -214,9 +214,15 @@ export function mountDetailView(root, filmId, navigate) {
         className: 'text-link-btn',
         text: movie.director,
         onClick: () => {
-          state.filters.director = movie.director;
-          state.filters.page = 1;
-          navigate('#/');
+          state.filters = {
+            q: '',
+            director: movie.director,
+            genre: '',
+            decade: '',
+            sort: 'popularity',
+            page: 1,
+          };
+          navigate('#/archive');
         },
       }),
       el('span', { className: 'middot', 'aria-hidden': 'true', text: '·' }),

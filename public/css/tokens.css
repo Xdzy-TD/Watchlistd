@@ -13,7 +13,9 @@
   --ease-clay: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 160ms;
   --dur-base: 240ms;
+  --dur-card: 280ms;
   --dur-slow: 360ms;
+  --dur-zoom: 420ms;
 
   /* Layout & Nested Radius Math */
   --container-max: 1220px;
@@ -74,6 +76,21 @@
     0 7px 16px rgba(31, 29, 27, 0.055),
     inset 0 2px 5px rgba(255, 255, 255, 0.95),
     inset 0 -6px 12px rgba(31, 29, 27, 0.055);
+
+  --poster-hover-shadow:
+    0 24px 44px rgba(31, 29, 27, 0.145),
+    0 10px 20px rgba(31, 29, 27, 0.065),
+    0 0 0 1px rgba(168, 125, 62, 0.36),
+    0 0 22px rgba(168, 125, 62, 0.14),
+    inset 0 2px 5px rgba(255, 255, 255, 0.96),
+    inset 0 -6px 12px rgba(31, 29, 27, 0.06);
+
+  --poster-sheen: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.04) 36%,
+    rgba(255, 255, 255, 0) 64%
+  );
 
   --clay-shadow-dark:
     0 12px 22px rgba(31, 29, 27, 0.22),
@@ -146,6 +163,21 @@
     0 8px 18px rgba(3, 8, 20, 0.38),
     inset 0 2px 5px rgba(198, 219, 255, 0.12),
     inset 0 -6px 12px rgba(3, 8, 20, 0.48);
+
+  --poster-hover-shadow:
+    0 26px 48px rgba(3, 8, 20, 0.68),
+    0 10px 22px rgba(3, 8, 20, 0.44),
+    0 0 0 1px rgba(216, 174, 106, 0.42),
+    0 0 26px rgba(216, 174, 106, 0.16),
+    inset 0 2px 5px rgba(216, 174, 106, 0.14),
+    inset 0 -6px 12px rgba(3, 8, 20, 0.5);
+
+  --poster-sheen: linear-gradient(
+    145deg,
+    rgba(216, 174, 106, 0.18) 0%,
+    rgba(198, 219, 255, 0.07) 36%,
+    rgba(198, 219, 255, 0) 64%
+  );
 
   --clay-shadow-dark:
     0 12px 24px rgba(3, 8, 20, 0.48),
