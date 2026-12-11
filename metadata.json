@@ -1,0 +1,6 @@
+{
+  "name": "watchlistd",
+  "description": "An archival cinema catalogue and Binary Search Tree recommendation ledger curating over two hundred defining works of world film.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,36 @@
+# Watchlistd Apache Configuration for XAMPP htdocs
+Options -Indexes -MultiViews
+RewriteEngine On
+
+# Pass Authorization header to PHP for Bearer session tokens
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Security Headers
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "SAMEORIGIN"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+
+# Block direct HTTP access to configuration, database helpers, SQL dumps, and docs
+<FilesMatch "^(config|config\.example|db)\.php$">
+  Require all denied
+</FilesMatch>
+<FilesMatch "\.(sql|env|bak|log)$">
+  Require all denied
+</FilesMatch>
+RewriteRule ^database/ - [F,L]
+
+# Route all /api/* requests to PHP REST router
+RewriteRule ^api/(.*)$ api/index.php?route=$1 [QSA,L]
+
+# Resolve relative Vite asset bundles cleanly even on deep SPA routes (e.g. /watchlistd/movie/42)
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^.+/(assets/.+)$ $1 [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^.+/(src/assets/.+)$ $1 [L]
+
+# SPA fallback: serve index.html for client-side routes
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.html [L]

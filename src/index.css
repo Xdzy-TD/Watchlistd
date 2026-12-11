@@ -1,0 +1,62 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-display: 'Cormorant Garamond', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --surface-canvas: #F7F4EE;
+  --surface-elevated: #EFECE5;
+  --surface-border: #DDD7CC;
+  --ink-primary: #161514;
+  --ink-secondary: #5E5A53;
+  --accent-gold: #8C6834;
+}
+
+.dark {
+  --surface-canvas: #102B54;
+  --surface-elevated: #17386A;
+  --surface-border: #2B518A;
+  --ink-primary: #F3F1EC;
+  --ink-secondary: #BFD2EA;
+  --accent-gold: #E6C690;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, .font-editorial {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-gold);
+    outline-offset: 2px;
+  }
+}
+
+input[type='range'].archival-slider {
+  accent-color: var(--accent-gold);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
